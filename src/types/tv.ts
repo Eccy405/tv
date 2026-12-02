@@ -42,6 +42,7 @@ export interface TVChannel {
   isJapan?: boolean;
   isColombia?: boolean;
   isVerified?: boolean;
+  isAdult?: boolean;
 }
 
 export interface QuickCountryCounts {

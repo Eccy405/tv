@@ -14,7 +14,10 @@ import {
 const API_BASE = 'https://iptv-org.github.io/api';
 const FREE_TV_PLAYLIST_URL = 'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8';
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutos
-const CACHE_SCHEMA_VERSION = 3;
+const CACHE_SCHEMA_VERSION = 4;
+
+export const ADULT_CATEGORY_ID = 'adult';
+export const ADULT_CATEGORY_LABEL = 'Adultos (+18)';
 
 export const STORAGE_KEYS = {
   CATALOG_CACHE: 'bdtv_catalog_cache_v1',
@@ -60,6 +63,7 @@ export const FEATURED_CATEGORIES: Array<{ id: string; label: string }> = [
   { id: 'culture', label: 'Cultura' },
   { id: 'documentary', label: 'Documentales' },
   { id: 'education', label: 'Educación' },
+  { id: ADULT_CATEGORY_ID, label: ADULT_CATEGORY_LABEL },
 ];
 
 export const CATEGORY_LABELS_ES: Record<string, string> = {
@@ -92,6 +96,7 @@ export const CATEGORY_LABELS_ES: Record<string, string> = {
   travel: 'Viajes',
   weather: 'Clima',
   custom: 'Mi Lista',
+  adult: 'Adultos (+18)',
 };
 
 interface CompactChannel {
@@ -103,6 +108,7 @@ interface CompactChannel {
   j?: 1; // isJapan
   co?: 1; // isColombia
   v?: 1; // isVerified (Free-TV/IPTV)
+  a?: 1; // isAdult (+18)
 }
 
 interface StoredCatalogCache {
@@ -116,28 +122,42 @@ interface StoredCatalogCache {
 export const NSFW_KEYWORD_PATTERN =
   /\b(xxx|adult|adults|porn|porno|erotic|erotica|18\+|playboy|penthouse|hustler|venus|sex|sexy|brazzers|vivid|private|hot\s*tv|hentai|nsfw)\b/i;
 
-const NSFW_BLOCKED_CATEGORIES = new Set(['xxx', 'adult', 'erotic', 'nsfw']);
+const NSFW_BLOCKED_CATEGORIES = new Set(['xxx', 'adult', 'erotic', 'nsfw', 'adultos (+18)']);
 
 /**
- * Barrera estricta anti-NSFW en última capa.
- * Bloquea is_nsfw, categorías adultas y palabras clave explícitas en nombre o grupo.
+ * Clasifica si un canal corresponde a contenido adulto (+18)
+ * por flag is_nsfw, categoría adulta o palabras clave explícitas en nombre/grupo.
+ */
+export function isAdultChannel(input: {
+  name: string;
+  categories?: string[];
+  is_nsfw?: boolean;
+  isAdult?: boolean;
+  group?: string | null;
+}): boolean {
+  if (input.isAdult === true || input.is_nsfw === true) return true;
+  if (
+    Array.isArray(input.categories) &&
+    input.categories.some((cat) => NSFW_BLOCKED_CATEGORIES.has(cat.trim().toLowerCase()))
+  ) {
+    return true;
+  }
+  if (NSFW_KEYWORD_PATTERN.test(input.name)) return true;
+  if (input.group && NSFW_KEYWORD_PATTERN.test(input.group)) return true;
+  return false;
+}
+
+/**
+ * Barrera estricta anti-NSFW para vistas normales.
  */
 export function isSafeChannel(input: {
   name: string;
   categories?: string[];
   is_nsfw?: boolean;
+  isAdult?: boolean;
   group?: string | null;
 }): boolean {
-  if (input.is_nsfw === true) return false;
-  if (
-    Array.isArray(input.categories) &&
-    input.categories.some((cat) => NSFW_BLOCKED_CATEGORIES.has(cat.trim().toLowerCase()))
-  ) {
-    return false;
-  }
-  if (NSFW_KEYWORD_PATTERN.test(input.name)) return false;
-  if (input.group && NSFW_KEYWORD_PATTERN.test(input.group)) return false;
-  return true;
+  return !isAdultChannel(input);
 }
 
 const CURATED_OPEN_CORS_PATTERNS: RegExp[] = [
@@ -193,6 +213,7 @@ function toCompact(channel: TVChannel): CompactChannel {
   if (channel.isJapan) compact.j = 1;
   if (channel.isColombia) compact.co = 1;
   if (channel.isVerified) compact.v = 1;
+  if (channel.isAdult) compact.a = 1;
   return compact;
 }
 
@@ -206,6 +227,7 @@ function fromCompact(c: CompactChannel): TVChannel {
     ...(c.j ? { isJapan: true } : {}),
     ...(c.co ? { isColombia: true } : {}),
     ...(c.v ? { isVerified: true } : {}),
+    ...(c.a ? { isAdult: true } : {}),
   };
 }
 
@@ -227,7 +249,7 @@ export function readCatalogCache(): CatalogData | null {
       return null;
     }
     return {
-      channels: parsed.channels.map(fromCompact).filter((ch) => isSafeChannel(ch)),
+      channels: parsed.channels.map(fromCompact),
       countries: parsed.countries,
       categories: parsed.categories,
       fetchedAt: parsed.timestamp,
@@ -393,7 +415,7 @@ function parseFreeTvPlaylist(
 
     if (line.startsWith('#')) continue;
 
-    if (pendingNsfw || !isValidHttpsUrl(line)) {
+    if (!isValidHttpsUrl(line)) {
       pendingName = null;
       pendingGroup = null;
       pendingNsfw = false;
@@ -401,6 +423,7 @@ function parseFreeTvPlaylist(
     }
 
     const cleanName = (pendingName || 'Canal Verificado').replace(/\s+/g, ' ').trim();
+    const adultFlag = pendingNsfw || isAdultChannel({ name: cleanName, group: pendingGroup });
     const groupKey = pendingGroup ? pendingGroup.toLowerCase().trim() : '';
     const resolvedCountry =
       countryNameMap.get(groupKey) ??
@@ -415,14 +438,19 @@ function parseFreeTvPlaylist(
       if (!existing.streams.some((s) => s.url === line)) {
         existing.streams.push({ url: line });
       }
+      if (adultFlag) {
+        existing.isAdult = true;
+        existing.isVerified = false;
+        existing.categories = [ADULT_CATEGORY_LABEL];
+      }
     } else {
       byKey.set(dedupeKey, {
         id: `freetv-${resolvedCountry.toLowerCase()}-${byKey.size}-${normName.slice(0, 18).replace(/\s+/g, '-')}`,
         name: cleanName,
         country: resolvedCountry,
-        categories: inferCategoriesFromName(cleanName),
+        categories: adultFlag ? [ADULT_CATEGORY_LABEL] : inferCategoriesFromName(cleanName),
         streams: [{ url: line }],
-        isVerified: true,
+        ...(adultFlag ? { isAdult: true } : { isVerified: true }),
         ...(resolvedCountry === 'JP' ? { isJapan: true } : {}),
         ...(resolvedCountry === 'CO' ? { isColombia: true } : {}),
       });
@@ -556,7 +584,6 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
 
   for (const ch of rawChannels) {
     if (!ch.id || !ch.name) continue;
-    if (!isSafeChannel(ch)) continue;
 
     const channelStreams = streamsByChannel.get(ch.id);
     if (!channelStreams || channelStreams.length === 0) continue;
@@ -569,26 +596,34 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
       return qualityScore(b.quality) - qualityScore(a.quality);
     });
 
+    const adultFlag = isAdultChannel(ch);
     const japanFlag = matchesCountryExtended(ch, 'JP', jpNetworks);
     const colombiaFlag = matchesCountryExtended(ch, 'CO', coNetworks);
-    const openCorsFeatured = isCuratedOpenCorsChannel(ch.name);
+    const openCorsFeatured = !adultFlag && isCuratedOpenCorsChannel(ch.name);
     const countryCode = (
       ch.country || (japanFlag ? 'JP' : colombiaFlag ? 'CO' : 'INT')
     ).toUpperCase();
-    countryCounts.set(countryCode, (countryCounts.get(countryCode) ?? 0) + 1);
+
+    // Los conteos del selector de país reflejan canales de la guía normal
+    if (!adultFlag) {
+      countryCounts.set(countryCode, (countryCounts.get(countryCode) ?? 0) + 1);
+    }
 
     const tvChannel: TVChannel = {
       id: ch.id,
       name: ch.name.trim(),
       country: countryCode,
-      categories: Array.isArray(ch.categories)
-        ? ch.categories.map((cat) => cat.toLowerCase())
-        : [],
+      categories: adultFlag
+        ? [ADULT_CATEGORY_LABEL]
+        : Array.isArray(ch.categories)
+          ? ch.categories.map((cat) => cat.toLowerCase())
+          : [],
       // Conservar todos los streams HTTPS disponibles para fallback automático y selección
       streams: channelStreams,
       ...(japanFlag ? { isJapan: true } : {}),
       ...(colombiaFlag ? { isColombia: true } : {}),
       ...(openCorsFeatured ? { isVerified: true } : {}),
+      ...(adultFlag ? { isAdult: true } : {}),
     };
 
     mergedChannels.push(tvChannel);
@@ -613,7 +648,13 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
         indexByCountryAndName.get(`${curated.country}:${norm}`) ?? indexByName.get(norm);
 
       if (exactMatch) {
-        exactMatch.isVerified = true;
+        if (curated.isAdult || exactMatch.isAdult) {
+          exactMatch.isAdult = true;
+          exactMatch.isVerified = false;
+          exactMatch.categories = [ADULT_CATEGORY_LABEL];
+        } else {
+          exactMatch.isVerified = true;
+        }
         if (curated.isJapan) exactMatch.isJapan = true;
         if (curated.isColombia) exactMatch.isColombia = true;
 
@@ -625,7 +666,9 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
         }
       } else {
         mergedChannels.push(curated);
-        countryCounts.set(curated.country, (countryCounts.get(curated.country) ?? 0) + 1);
+        if (!curated.isAdult) {
+          countryCounts.set(curated.country, (countryCounts.get(curated.country) ?? 0) + 1);
+        }
         indexByCountryAndName.set(`${curated.country}:${norm}`, curated);
         if (!indexByName.has(norm)) {
           indexByName.set(norm, curated);
@@ -634,13 +677,23 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
     }
   }
 
-  // Barrera final anti-NSFW sobre todo el catálogo unificado
-  const safeCatalog = mergedChannels.filter((ch) => isSafeChannel(ch));
+  // Normalizar aislamiento de canales adultos en última capa antes de ordenar y cachear
+  const normalizedCatalog = mergedChannels.map((ch) => {
+    if (isAdultChannel(ch)) {
+      return {
+        ...ch,
+        isAdult: true,
+        isVerified: false,
+        categories: [ADULT_CATEGORY_LABEL],
+      };
+    }
+    return ch;
+  });
 
   // Orden prioritario: canales públicos abiertos curados (CORS abierto) > Verificados > alfabético
-  safeCatalog.sort((a, b) => {
-    const aCurated = isCuratedOpenCorsChannel(a.name) ? 1 : 0;
-    const bCurated = isCuratedOpenCorsChannel(b.name) ? 1 : 0;
+  normalizedCatalog.sort((a, b) => {
+    const aCurated = !a.isAdult && isCuratedOpenCorsChannel(a.name) ? 1 : 0;
+    const bCurated = !b.isAdult && isCuratedOpenCorsChannel(b.name) ? 1 : 0;
     if (aCurated !== bCurated) return bCurated - aCurated;
     const aVer = a.isVerified ? 1 : 0;
     const bVer = b.isVerified ? 1 : 0;
@@ -674,7 +727,7 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
   }));
 
   const result: CatalogData = {
-    channels: safeCatalog,
+    channels: normalizedCatalog,
     countries,
     categories,
     fetchedAt: Date.now(),

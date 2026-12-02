@@ -5,9 +5,10 @@ import { CustomStreamModal } from './components/CustomStreamModal';
 import { DragonLogo } from './components/DragonLogo';
 import { VideoPlayer } from './components/VideoPlayer';
 import {
+  ADULT_CATEGORY_ID,
   clearCatalogCache,
   fetchIptvCatalog,
-  isSafeChannel,
+  isAdultChannel,
   LATAM_CODES,
   loadCustomChannels,
   loadFailedSessionChannels,
@@ -78,11 +79,12 @@ export function App() {
       setCountries(data.countries);
       setFromCache(data.fromCache);
 
-      // Si no había último canal guardado, preseleccionar el primer canal de Colombia en pausa
+      // Si no había último canal guardado, preseleccionar el primer canal seguro de Colombia en pausa
       setActiveChannel((prev) => {
         if (prev) return prev;
-        const firstCo = data.channels.find((c) => c.country === 'CO');
-        return firstCo ?? data.channels[0] ?? null;
+        const safeList = data.channels.filter((c) => !isAdultChannel(c));
+        const firstCo = safeList.find((c) => c.country === 'CO' || c.isColombia);
+        return firstCo ?? safeList[0] ?? null;
       });
     } catch (err) {
       setLoadError(
@@ -140,7 +142,7 @@ export function App() {
   const quickCountryCounts = useMemo<QuickCountryCounts>(() => {
     const counts: QuickCountryCounts = { CO: 0, JP: 0, LATAM: 0, ES: 0, US: 0, ALL: 0 };
     for (const ch of catalogChannels) {
-      if (hiddenSet.has(ch.id)) continue;
+      if (hiddenSet.has(ch.id) || isAdultChannel(ch)) continue;
       counts.ALL += 1;
       if (ch.country === 'CO' || ch.isColombia) counts.CO += 1;
       if (ch.country === 'JP' || ch.isJapan) counts.JP += 1;
@@ -154,6 +156,7 @@ export function App() {
   // Lista filtrada según pestaña, país, categoría, búsqueda y canales ocultos
   const filteredChannels = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
+    const isAdultView = activeTab === 'guide' && categoryFilter === ADULT_CATEGORY_ID;
 
     let source: TVChannel[];
     if (activeTab === 'favorites') {
@@ -167,6 +170,14 @@ export function App() {
     return source.filter((ch) => {
       if (hiddenSet.has(ch.id)) return false;
 
+      const adult = isAdultChannel(ch);
+      // Aislamiento estricto: canales adultos SOLO visibles al seleccionar explícitamente Adultos (+18)
+      if (isAdultView) {
+        if (!adult) return false;
+      } else {
+        if (adult) return false;
+      }
+
       if (activeTab === 'guide') {
         if (countryFilter === 'LATAM') {
           if (!LATAM_CODES.has(ch.country) && !ch.isColombia) return false;
@@ -178,14 +189,16 @@ export function App() {
           if (ch.country !== countryFilter) return false;
         }
 
-        if (categoryFilter === 'verified') {
-          if (!ch.isVerified) return false;
-        } else if (categoryFilter === 'animation') {
-          if (!ch.categories.includes('animation') && !ch.categories.includes('kids')) return false;
-        } else if (categoryFilter === 'movies') {
-          if (!ch.categories.includes('movies') && !ch.categories.includes('series')) return false;
-        } else if (categoryFilter !== 'all') {
-          if (!ch.categories.includes(categoryFilter)) return false;
+        if (!isAdultView) {
+          if (categoryFilter === 'verified') {
+            if (!ch.isVerified) return false;
+          } else if (categoryFilter === 'animation') {
+            if (!ch.categories.includes('animation') && !ch.categories.includes('kids')) return false;
+          } else if (categoryFilter === 'movies') {
+            if (!ch.categories.includes('movies') && !ch.categories.includes('series')) return false;
+          } else if (categoryFilter !== 'all') {
+            if (!ch.categories.includes(categoryFilter)) return false;
+          }
         }
       }
 
@@ -193,8 +206,7 @@ export function App() {
         if (!ch.name.toLowerCase().includes(query)) return false;
       }
 
-      // Barrera estricta anti-NSFW en última capa del pipeline
-      return isSafeChannel(ch);
+      return true;
     });
   }, [
     activeTab,

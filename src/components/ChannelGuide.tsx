@@ -24,9 +24,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ADULT_CATEGORY_ID,
   CATEGORY_LABELS_ES,
   FEATURED_CATEGORIES,
-  isSafeChannel,
+  isAdultChannel,
 } from '../services/iptvService';
 import {
   CountryFilter,
@@ -251,10 +252,13 @@ export const ChannelGuide: React.FC<ChannelGuideProps> = ({
     setVisibleCount(PAGE_SIZE);
   }, [activeTab, countryFilter, categoryFilter, searchQuery]);
 
-  // Última barrera anti-NSFW en capa de vista
+  const isAdultView = activeTab === 'guide' && categoryFilter === ADULT_CATEGORY_ID;
+
+  // Barrera de aislamiento en capa de vista: adultos solo visibles dentro de Adultos (+18)
   const safeChannels = useMemo(
-    () => channels.filter((ch) => isSafeChannel(ch)),
-    [channels],
+    () =>
+      channels.filter((ch) => (isAdultView ? isAdultChannel(ch) : !isAdultChannel(ch))),
+    [channels, isAdultView],
   );
 
   const visibleChannels = useMemo(
@@ -401,22 +405,30 @@ export const ChannelGuide: React.FC<ChannelGuideProps> = ({
               </div>
             </div>
 
-            {/* Categorías destacadas (Carrusel limpio con flechas) */}
+            {/* Categorías destacadas (Carrusel limpio con flechas; Adultos +18 al final) */}
             <HorizontalCarousel ariaLabel="categorías">
-              {FEATURED_CATEGORIES.map((cat) => (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => onCategoryFilterChange(cat.id)}
-                  className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium border transition-colors ${
-                    categoryFilter === cat.id
-                      ? 'border-purple-500/80 bg-purple-600/20 text-purple-200'
-                      : 'border-obsidian-700/80 bg-obsidian-950/50 text-zinc-400 hover:text-zinc-200 hover:border-purple-500/40'
-                  }`}
-                >
-                  {cat.label}
-                </button>
-              ))}
+              {FEATURED_CATEGORIES.map((cat) => {
+                const isAdultPill = cat.id === ADULT_CATEGORY_ID;
+                const isSelected = categoryFilter === cat.id;
+                const pillStyle = isAdultPill
+                  ? isSelected
+                    ? 'border-red-500/80 bg-red-950/55 text-red-200'
+                    : 'border-amber-700/45 bg-amber-950/25 text-amber-300/80 hover:border-red-500/60 hover:text-red-200'
+                  : isSelected
+                    ? 'border-purple-500/80 bg-purple-600/20 text-purple-200'
+                    : 'border-obsidian-700/80 bg-obsidian-950/50 text-zinc-400 hover:text-zinc-200 hover:border-purple-500/40';
+
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => onCategoryFilterChange(cat.id)}
+                    className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium border transition-colors ${pillStyle}`}
+                  >
+                    {cat.label}
+                  </button>
+                );
+              })}
             </HorizontalCarousel>
           </>
         )}

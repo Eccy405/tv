@@ -12,7 +12,9 @@ import {
 } from '../types/tv';
 
 const API_BASE = 'https://iptv-org.github.io/api';
+const FREE_TV_PLAYLIST_URL = 'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8';
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutos
+const CACHE_SCHEMA_VERSION = 2;
 
 export const STORAGE_KEYS = {
   CATALOG_CACHE: 'bdtv_catalog_cache_v1',
@@ -47,11 +49,13 @@ export const LATAM_CODES = new Set<string>([
 
 export const FEATURED_CATEGORIES: Array<{ id: string; label: string }> = [
   { id: 'all', label: 'Todas' },
+  { id: 'verified', label: 'Verificados' },
+  { id: 'animation', label: 'Anime / Animación' },
+  { id: 'movies', label: 'Cine y Series' },
   { id: 'news', label: 'Noticias' },
-  { id: 'entertainment', label: 'Entretenimiento' },
   { id: 'music', label: 'Música' },
   { id: 'sports', label: 'Deportes' },
-  { id: 'animation', label: 'Animación' },
+  { id: 'entertainment', label: 'Entretenimiento' },
   { id: 'culture', label: 'Cultura' },
   { id: 'documentary', label: 'Documentales' },
   { id: 'education', label: 'Educación' },
@@ -96,9 +100,12 @@ interface CompactChannel {
   g: string[]; // categories
   s: Array<[string, string?]>; // [url, quality?]
   j?: 1; // isJapan
+  co?: 1; // isColombia
+  v?: 1; // isVerified (Free-TV/IPTV)
 }
 
 interface StoredCatalogCache {
+  schemaVersion?: number;
   timestamp: number;
   channels: CompactChannel[];
   countries: CountryInfo[];
@@ -136,9 +143,9 @@ function toCompact(channel: TVChannel): CompactChannel {
     g: channel.categories,
     s: channel.streams.map((st) => (st.quality ? [st.url, st.quality] : [st.url])),
   };
-  if (channel.isJapan) {
-    compact.j = 1;
-  }
+  if (channel.isJapan) compact.j = 1;
+  if (channel.isColombia) compact.co = 1;
+  if (channel.isVerified) compact.v = 1;
   return compact;
 }
 
@@ -150,6 +157,8 @@ function fromCompact(c: CompactChannel): TVChannel {
     categories: c.g,
     streams: c.s.map(([url, quality]) => ({ url, quality: quality ?? null })),
     ...(c.j ? { isJapan: true } : {}),
+    ...(c.co ? { isColombia: true } : {}),
+    ...(c.v ? { isVerified: true } : {}),
   };
 }
 
@@ -158,7 +167,12 @@ export function readCatalogCache(): CatalogData | null {
     const raw = localStorage.getItem(STORAGE_KEYS.CATALOG_CACHE);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredCatalogCache;
-    if (!parsed || typeof parsed.timestamp !== 'number' || !Array.isArray(parsed.channels)) {
+    if (
+      !parsed ||
+      parsed.schemaVersion !== CACHE_SCHEMA_VERSION ||
+      typeof parsed.timestamp !== 'number' ||
+      !Array.isArray(parsed.channels)
+    ) {
       return null;
     }
     const age = Date.now() - parsed.timestamp;
@@ -180,6 +194,7 @@ export function readCatalogCache(): CatalogData | null {
 function writeCatalogCache(data: CatalogData): void {
   try {
     const payload: StoredCatalogCache = {
+      schemaVersion: CACHE_SCHEMA_VERSION,
       timestamp: data.fetchedAt,
       channels: data.channels.map(toCompact),
       countries: data.countries,
@@ -205,11 +220,180 @@ export function clearCatalogCache(): void {
   }
 }
 
+const COUNTRY_ALIASES: Record<string, string> = {
+  usa: 'US',
+  'united states': 'US',
+  'united states of america': 'US',
+  uk: 'GB',
+  'united kingdom': 'GB',
+  'great britain': 'GB',
+  'south korea': 'KR',
+  korea: 'KR',
+  'czech republic': 'CZ',
+  czechia: 'CZ',
+  russia: 'RU',
+  taiwan: 'TW',
+  'hong kong': 'HK',
+  international: 'INT',
+  colombia: 'CO',
+  japan: 'JP',
+  japón: 'JP',
+  spain: 'ES',
+  españa: 'ES',
+  mexico: 'MX',
+  méxico: 'MX',
+  argentina: 'AR',
+  chile: 'CL',
+  peru: 'PE',
+  perú: 'PE',
+  venezuela: 'VE',
+  brazil: 'BR',
+  brasil: 'BR',
+  ecuador: 'EC',
+  uruguay: 'UY',
+  paraguay: 'PY',
+  bolivia: 'BO',
+  panama: 'PA',
+  panamá: 'PA',
+  'costa rica': 'CR',
+  'dominican republic': 'DO',
+  guatemala: 'GT',
+  honduras: 'HN',
+  'el salvador': 'SV',
+  nicaragua: 'NI',
+  cuba: 'CU',
+  'puerto rico': 'PR',
+};
+
+function normalizeChannelName(name: string): string {
+  const base = name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\b(1080p|720p|480p|360p|fhd|uhd|4k|hd|sd)\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  return base || name.toLowerCase().trim();
+}
+
+function inferCategoriesFromName(name: string): string[] {
+  const n = name.toLowerCase();
+  if (/\b(news|noticias|24h|cnn|bbc|nhk world|france 24|euronews|dw|al jazeera|rtve 24)\b/.test(n)) {
+    return ['news'];
+  }
+  if (/\b(anime|animax|cartoon|kids|infantil|clan|boing|toon)\b/.test(n)) {
+    return ['animation'];
+  }
+  if (/\b(cine|movie|movies|film|cinema|series|drama|paramount)\b/.test(n)) {
+    return ['movies'];
+  }
+  if (/\b(sport|sports|deporte|deportes|espn|fox sports|tdp|teledeporte|gol)\b/.test(n)) {
+    return ['sports'];
+  }
+  if (/\b(music|música|musica|mtv|vh1|radio|concert|hits|rock|jazz|pop)\b/.test(n)) {
+    return ['music'];
+  }
+  if (/\b(docu|documentary|history|discovery|nat geo|science|ciencia)\b/.test(n)) {
+    return ['documentary'];
+  }
+  if (/\b(edu|educa|universidad|unam|canal once)\b/.test(n)) {
+    return ['education'];
+  }
+  if (/\b(cultur|arte|art)\b/.test(n)) {
+    return ['culture'];
+  }
+  return ['entertainment'];
+}
+
+function parseFreeTvPlaylist(
+  content: string,
+  countryNameMap: Map<string, string>,
+): TVChannel[] {
+  const lines = content.split(/\r?\n/);
+  const byKey = new Map<string, TVChannel>();
+
+  let pendingName: string | null = null;
+  let pendingGroup: string | null = null;
+  let pendingNsfw = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+
+    if (line.toUpperCase().startsWith('#EXTINF')) {
+      // Ignoramos estrictamente tvg-logo para mantener cero peticiones de imágenes a terceros
+      const groupMatch = line.match(/group-title="([^"]+)"/i);
+      pendingGroup = groupMatch ? groupMatch[1].trim() : null;
+
+      const commaIndex = line.lastIndexOf(',');
+      if (commaIndex !== -1 && commaIndex < line.length - 1) {
+        pendingName = line.slice(commaIndex + 1).trim();
+      } else {
+        const tvgNameMatch = line.match(/tvg-name="([^"]+)"/i);
+        pendingName = tvgNameMatch ? tvgNameMatch[1].trim() : null;
+      }
+
+      pendingNsfw =
+        /tvg-nsfw="true"/i.test(line) ||
+        (pendingGroup ? NSFW_PATTERN.test(pendingGroup) : false) ||
+        (pendingName ? NSFW_PATTERN.test(pendingName) : false);
+      continue;
+    }
+
+    if (line.startsWith('#')) continue;
+
+    if (pendingNsfw || !isValidHttpsUrl(line)) {
+      pendingName = null;
+      pendingGroup = null;
+      pendingNsfw = false;
+      continue;
+    }
+
+    const cleanName = (pendingName || 'Canal Verificado').replace(/\s+/g, ' ').trim();
+    const groupKey = pendingGroup ? pendingGroup.toLowerCase().trim() : '';
+    const resolvedCountry =
+      countryNameMap.get(groupKey) ??
+      COUNTRY_ALIASES[groupKey] ??
+      (groupKey.length === 2 ? groupKey.toUpperCase() : 'INT');
+
+    const normName = normalizeChannelName(cleanName);
+    const dedupeKey = `${resolvedCountry}:${normName}`;
+    const existing = byKey.get(dedupeKey);
+
+    if (existing) {
+      if (!existing.streams.some((s) => s.url === line)) {
+        existing.streams.push({ url: line });
+      }
+    } else {
+      byKey.set(dedupeKey, {
+        id: `freetv-${resolvedCountry.toLowerCase()}-${byKey.size}-${normName.slice(0, 18).replace(/\s+/g, '-')}`,
+        name: cleanName,
+        country: resolvedCountry,
+        categories: inferCategoriesFromName(cleanName),
+        streams: [{ url: line }],
+        isVerified: true,
+        ...(resolvedCountry === 'JP' ? { isJapan: true } : {}),
+        ...(resolvedCountry === 'CO' ? { isColombia: true } : {}),
+      });
+    }
+
+    pendingName = null;
+    pendingGroup = null;
+    pendingNsfw = false;
+  }
+
+  return Array.from(byKey.values());
+}
+
 /**
- * Descarga, cruza y filtra el catálogo público de iptv-org.
+ * Descarga, cruza y unifica el catálogo público de iptv-org con la lista curada Free-TV/IPTV.
  * - Solo canales con al menos 1 stream HTTPS válido.
  * - Excluye estrictamente canales con is_nsfw: true.
- * - No conserva ni solicita URLs de logos externos.
+ * - No conserva ni solicita URLs de logos externos (descarta tvg-logo).
+ * - Deduplicación inteligente: prioriza streams verificados de Free-TV/IPTV con fallback a iptv-org.
+ * - Extracción completa de JP y CO (country, subdivision, network y broadcast_area).
  * - Caché local de 5 minutos en localStorage.
  */
 export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogData> {
@@ -220,11 +404,14 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
     }
   }
 
-  const [channelsRes, streamsRes, countriesRes, categoriesRes] = await Promise.all([
+  const [channelsRes, streamsRes, countriesRes, categoriesRes, freeTvText] = await Promise.all([
     fetch(`${API_BASE}/channels.json`, { cache: 'no-cache' }),
     fetch(`${API_BASE}/streams.json`, { cache: 'no-cache' }),
     fetch(`${API_BASE}/countries.json`, { cache: 'no-cache' }),
     fetch(`${API_BASE}/categories.json`, { cache: 'no-cache' }),
+    fetch(FREE_TV_PLAYLIST_URL, { cache: 'no-cache' })
+      .then((res) => (res.ok ? res.text() : null))
+      .catch(() => null),
   ]);
 
   if (!channelsRes.ok || !streamsRes.ok || !countriesRes.ok || !categoriesRes.ok) {
@@ -242,6 +429,14 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
     countriesRes.json(),
     categoriesRes.json(),
   ]);
+
+  // Mapa de nombres de países para resolver group-title de Free-TV/IPTV
+  const countryNameMap = new Map<string, string>();
+  for (const c of rawCountries) {
+    const code = c.code.toUpperCase();
+    countryNameMap.set(c.name.toLowerCase(), code);
+    countryNameMap.set(code.toLowerCase(), code);
+  }
 
   // 1. Indexar únicamente streams HTTPS válidos agrupados por channel ID
   const streamsByChannel = new Map<string, StreamOption[]>();
@@ -268,23 +463,36 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
     streamsByChannel.set(stream.channel, list);
   }
 
-  // 2. Identificar redes japonesas y cruzar con channels.json excluyendo NSFW y canales sin stream HTTPS
+  // 2. Identificar redes de Japón (JP) y Colombia (CO) y cruzar channels.json
   const jpNetworks = new Set<string>();
+  const coNetworks = new Set<string>();
   for (const ch of rawChannels) {
-    if (ch.country?.toUpperCase() === 'JP' && ch.network && ch.network.trim()) {
+    const code = ch.country?.toUpperCase();
+    if (code === 'JP' && ch.network && ch.network.trim()) {
       jpNetworks.add(ch.network.trim().toLowerCase());
+    } else if (code === 'CO' && ch.network && ch.network.trim()) {
+      coNetworks.add(ch.network.trim().toLowerCase());
     }
   }
 
-  const isJapanChannel = (ch: RawIptvChannel): boolean => {
-    if (ch.country?.toUpperCase() === 'JP') return true;
-    if (ch.subdivision?.toUpperCase().startsWith('JP')) return true;
-    if (ch.network && jpNetworks.has(ch.network.trim().toLowerCase())) return true;
+  const matchesCountryExtended = (
+    ch: RawIptvChannel,
+    targetCode: 'JP' | 'CO',
+    networks: Set<string>,
+  ): boolean => {
+    if (ch.country?.toUpperCase() === targetCode) return true;
+    if (ch.subdivision?.toUpperCase().startsWith(targetCode)) return true;
+    if (ch.network && networks.has(ch.network.trim().toLowerCase())) return true;
     if (
       Array.isArray(ch.broadcast_area) &&
       ch.broadcast_area.some((area) => {
         const u = area.trim().toUpperCase();
-        return u === 'JP' || u === 'C/JP' || u.startsWith('S/JP-') || u.endsWith('/JP');
+        return (
+          u === targetCode ||
+          u === `C/${targetCode}` ||
+          u.startsWith(`S/${targetCode}-`) ||
+          u.endsWith(`/${targetCode}`)
+        );
       })
     ) {
       return true;
@@ -294,6 +502,8 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
 
   const countryCounts = new Map<string, number>();
   const mergedChannels: TVChannel[] = [];
+  const indexByCountryAndName = new Map<string, TVChannel>();
+  const indexByName = new Map<string, TVChannel>();
 
   for (const ch of rawChannels) {
     if (!ch.id || !ch.name) continue;
@@ -310,11 +520,14 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
       return qualityScore(b.quality) - qualityScore(a.quality);
     });
 
-    const japanFlag = isJapanChannel(ch);
-    const countryCode = (ch.country || (japanFlag ? 'JP' : 'INT')).toUpperCase();
+    const japanFlag = matchesCountryExtended(ch, 'JP', jpNetworks);
+    const colombiaFlag = matchesCountryExtended(ch, 'CO', coNetworks);
+    const countryCode = (
+      ch.country || (japanFlag ? 'JP' : colombiaFlag ? 'CO' : 'INT')
+    ).toUpperCase();
     countryCounts.set(countryCode, (countryCounts.get(countryCode) ?? 0) + 1);
 
-    mergedChannels.push({
+    const tvChannel: TVChannel = {
       id: ch.id,
       name: ch.name.trim(),
       country: countryCode,
@@ -324,13 +537,61 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
       // Conservar todos los streams HTTPS disponibles para fallback automático y selección
       streams: channelStreams,
       ...(japanFlag ? { isJapan: true } : {}),
-    });
+      ...(colombiaFlag ? { isColombia: true } : {}),
+    };
+
+    mergedChannels.push(tvChannel);
+
+    const norm = normalizeChannelName(tvChannel.name);
+    const countryKey = `${countryCode}:${norm}`;
+    if (!indexByCountryAndName.has(countryKey)) {
+      indexByCountryAndName.set(countryKey, tvChannel);
+    }
+    if (!indexByName.has(norm)) {
+      indexByName.set(norm, tvChannel);
+    }
   }
 
-  // Orden alfabético limpio
-  mergedChannels.sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
+  // 3. Integrar y deduplicar la fuente curada prioritaria Free-TV/IPTV
+  if (freeTvText) {
+    const curatedChannels = parseFreeTvPlaylist(freeTvText, countryNameMap);
 
-  // 3. Construir lista de países con canales activos
+    for (const curated of curatedChannels) {
+      const norm = normalizeChannelName(curated.name);
+      const exactMatch =
+        indexByCountryAndName.get(`${curated.country}:${norm}`) ?? indexByName.get(norm);
+
+      if (exactMatch) {
+        exactMatch.isVerified = true;
+        if (curated.isJapan) exactMatch.isJapan = true;
+        if (curated.isColombia) exactMatch.isColombia = true;
+
+        // Priorizar los streams verificados de Free-TV al inicio, manteniendo los de iptv-org como fallback
+        const existingUrls = new Set(exactMatch.streams.map((s) => s.url));
+        const newVerifiedStreams = curated.streams.filter((s) => !existingUrls.has(s.url));
+        if (newVerifiedStreams.length > 0) {
+          exactMatch.streams = [...newVerifiedStreams, ...exactMatch.streams];
+        }
+      } else {
+        mergedChannels.push(curated);
+        countryCounts.set(curated.country, (countryCounts.get(curated.country) ?? 0) + 1);
+        indexByCountryAndName.set(`${curated.country}:${norm}`, curated);
+        if (!indexByName.has(norm)) {
+          indexByName.set(norm, curated);
+        }
+      }
+    }
+  }
+
+  // Orden prioritario: canales Verificados primero, luego alfabético limpio
+  mergedChannels.sort((a, b) => {
+    const aVer = a.isVerified ? 1 : 0;
+    const bVer = b.isVerified ? 1 : 0;
+    if (aVer !== bVer) return bVer - aVer;
+    return a.name.localeCompare(b.name, 'es', { sensitivity: 'base' });
+  });
+
+  // 4. Construir lista de países con canales activos
   const countries: CountryInfo[] = rawCountries
     .filter((c) => (countryCounts.get(c.code.toUpperCase()) ?? 0) > 0)
     .map((c) => {

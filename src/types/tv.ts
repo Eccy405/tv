@@ -40,6 +40,17 @@ export interface TVChannel {
   streams: StreamOption[];
   isCustom?: boolean;
   isJapan?: boolean;
+  isColombia?: boolean;
+  isVerified?: boolean;
+}
+
+export interface QuickCountryCounts {
+  CO: number;
+  JP: number;
+  LATAM: number;
+  ES: number;
+  US: number;
+  ALL: number;
 }
 
 export interface CountryInfo {

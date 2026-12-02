@@ -21,6 +21,7 @@ import {
   CountryFilter,
   CountryInfo,
   GuideTab,
+  QuickCountryCounts,
   SleepTimerMinutes,
   TVChannel,
 } from './types/tv';
@@ -53,6 +54,10 @@ export function App() {
   // Temporizador de apagado (Sleep Timer)
   const [sleepMinutes, setSleepMinutes] = useState<SleepTimerMinutes>(0);
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
+
+  // Auto-skip inteligente para encontrar el siguiente canal que responda
+  const [isAutoSkipping, setIsAutoSkipping] = useState(false);
+  const [autoSkipAttempts, setAutoSkipAttempts] = useState(0);
 
   const loadCatalog = useCallback(async (forceRefresh = false) => {
     setIsLoading(true);
@@ -117,13 +122,19 @@ export function App() {
     [customChannels, catalogChannels],
   );
 
-  const japanCount = useMemo(
-    () =>
-      catalogChannels.filter(
-        (ch) => !hiddenSet.has(ch.id) && (ch.country === 'JP' || ch.isJapan === true),
-      ).length,
-    [catalogChannels, hiddenSet],
-  );
+  const quickCountryCounts = useMemo<QuickCountryCounts>(() => {
+    const counts: QuickCountryCounts = { CO: 0, JP: 0, LATAM: 0, ES: 0, US: 0, ALL: 0 };
+    for (const ch of catalogChannels) {
+      if (hiddenSet.has(ch.id)) continue;
+      counts.ALL += 1;
+      if (ch.country === 'CO' || ch.isColombia) counts.CO += 1;
+      if (ch.country === 'JP' || ch.isJapan) counts.JP += 1;
+      if (LATAM_CODES.has(ch.country) || ch.isColombia) counts.LATAM += 1;
+      if (ch.country === 'ES') counts.ES += 1;
+      if (ch.country === 'US') counts.US += 1;
+    }
+    return counts;
+  }, [catalogChannels, hiddenSet]);
 
   // Lista filtrada según pestaña, país, categoría, búsqueda y canales ocultos
   const filteredChannels = useMemo(() => {
@@ -143,14 +154,22 @@ export function App() {
 
       if (activeTab === 'guide') {
         if (countryFilter === 'LATAM') {
-          if (!LATAM_CODES.has(ch.country)) return false;
+          if (!LATAM_CODES.has(ch.country) && !ch.isColombia) return false;
         } else if (countryFilter === 'JP') {
           if (ch.country !== 'JP' && !ch.isJapan) return false;
+        } else if (countryFilter === 'CO') {
+          if (ch.country !== 'CO' && !ch.isColombia) return false;
         } else if (countryFilter !== 'ALL') {
           if (ch.country !== countryFilter) return false;
         }
 
-        if (categoryFilter !== 'all') {
+        if (categoryFilter === 'verified') {
+          if (!ch.isVerified) return false;
+        } else if (categoryFilter === 'animation') {
+          if (!ch.categories.includes('animation') && !ch.categories.includes('kids')) return false;
+        } else if (categoryFilter === 'movies') {
+          if (!ch.categories.includes('movies') && !ch.categories.includes('series')) return false;
+        } else if (categoryFilter !== 'all') {
           if (!ch.categories.includes(categoryFilter)) return false;
         }
       }
@@ -172,13 +191,22 @@ export function App() {
     searchQuery,
   ]);
 
-  const handleSelectChannel = useCallback((channel: TVChannel) => {
+  const selectChannelInternal = useCallback((channel: TVChannel) => {
     setActiveChannel(channel);
     setAutoPlay(true);
     saveLastChannel(channel);
   }, []);
 
-  const handleStepChannel = useCallback(
+  const handleSelectChannel = useCallback(
+    (channel: TVChannel) => {
+      setIsAutoSkipping(false);
+      setAutoSkipAttempts(0);
+      selectChannelInternal(channel);
+    },
+    [selectChannelInternal],
+  );
+
+  const stepChannelInternal = useCallback(
     (direction: 1 | -1) => {
       if (filteredChannels.length === 0) return;
       const currentIdx = activeChannel
@@ -188,10 +216,54 @@ export function App() {
         currentIdx === -1
           ? 0
           : (currentIdx + direction + filteredChannels.length) % filteredChannels.length;
-      handleSelectChannel(filteredChannels[nextIdx]);
+      selectChannelInternal(filteredChannels[nextIdx]);
     },
-    [filteredChannels, activeChannel, handleSelectChannel],
+    [filteredChannels, activeChannel, selectChannelInternal],
   );
+
+  const handleStepChannel = useCallback(
+    (direction: 1 | -1) => {
+      setIsAutoSkipping(false);
+      setAutoSkipAttempts(0);
+      stepChannelInternal(direction);
+    },
+    [stepChannelInternal],
+  );
+
+  const handleStartAutoSkip = useCallback(() => {
+    if (filteredChannels.length === 0) return;
+    setIsAutoSkipping(true);
+    setAutoSkipAttempts(1);
+    stepChannelInternal(1);
+  }, [filteredChannels.length, stepChannelInternal]);
+
+  const handleCancelAutoSkip = useCallback(() => {
+    setIsAutoSkipping(false);
+    setAutoSkipAttempts(0);
+  }, []);
+
+  const handleStreamSuccess = useCallback(() => {
+    setIsAutoSkipping(false);
+    setAutoSkipAttempts(0);
+  }, []);
+
+  const handleStreamFatalError = useCallback(() => {
+    if (!isAutoSkipping) return;
+    const maxAttempts = Math.min(filteredChannels.length, 15);
+    if (autoSkipAttempts >= maxAttempts || filteredChannels.length <= 1) {
+      setIsAutoSkipping(false);
+      setAutoSkipAttempts(0);
+      return;
+    }
+    setAutoSkipAttempts((prev) => prev + 1);
+    stepChannelInternal(1);
+  }, [isAutoSkipping, autoSkipAttempts, filteredChannels.length, stepChannelInternal]);
+
+  // Cancelar auto-skip si el usuario cambia de pestaña o filtros
+  useEffect(() => {
+    setIsAutoSkipping(false);
+    setAutoSkipAttempts(0);
+  }, [activeTab, countryFilter, categoryFilter]);
 
   // Atajos globales de Zapping: ArrowUp (CH-) / ArrowDown (CH+)
   useEffect(() => {
@@ -355,6 +427,12 @@ export function App() {
               sleepRemainingSec={sleepRemainingSec}
               onSetSleepMinutes={setSleepMinutes}
               onPlaybackActivated={() => setAutoPlay(true)}
+              isAutoSkipping={isAutoSkipping}
+              autoSkipAttempts={autoSkipAttempts}
+              onStartAutoSkip={handleStartAutoSkip}
+              onCancelAutoSkip={handleCancelAutoSkip}
+              onStreamSuccess={handleStreamSuccess}
+              onStreamFatalError={handleStreamFatalError}
             />
           </div>
 
@@ -383,7 +461,7 @@ export function App() {
             onRestoreHidden={handleRestoreHidden}
             customCount={customChannels.length}
             favoritesCount={favorites.length}
-            japanCount={japanCount}
+            quickCountryCounts={quickCountryCounts}
           />
         </div>
       </main>

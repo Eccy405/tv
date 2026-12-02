@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import Hls from 'hls.js';
+import Hls, { ErrorData } from 'hls.js';
 import {
+  BadgeCheck,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -12,9 +13,11 @@ import {
   Pause,
   PictureInPicture2,
   Play,
+  Radar,
   RefreshCw,
   Settings2,
   SkipForward,
+  Square,
   Tv,
   Volume2,
   VolumeX,
@@ -36,6 +39,12 @@ interface VideoPlayerProps {
   sleepRemainingSec: number | null;
   onSetSleepMinutes: (minutes: SleepTimerMinutes) => void;
   onPlaybackActivated: () => void;
+  isAutoSkipping: boolean;
+  autoSkipAttempts: number;
+  onStartAutoSkip: () => void;
+  onCancelAutoSkip: () => void;
+  onStreamSuccess: () => void;
+  onStreamFatalError: () => void;
 }
 
 const SLEEP_OPTIONS: Array<{ value: SleepTimerMinutes; label: string }> = [
@@ -51,6 +60,35 @@ function formatCountdown(seconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function classifyHlsError(data: ErrorData): string {
+  if (
+    data.type === Hls.ErrorTypes.MEDIA_ERROR ||
+    data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR ||
+    data.details === Hls.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR
+  ) {
+    return 'Formato no soportado';
+  }
+
+  const code = data.response?.code;
+  if (code === 404 || code === 410 || code === 500 || code === 502 || code === 503 || code === 504) {
+    return `Stream offline (${code})`;
+  }
+  if (code === 401 || code === 403 || code === 451) {
+    return `CORS / Bloqueo de origen (${code})`;
+  }
+  if (
+    data.details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT ||
+    data.details === Hls.ErrorDetails.LEVEL_LOAD_TIMEOUT ||
+    data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT
+  ) {
+    return 'Stream offline (404/503 o tiempo agotado)';
+  }
+  if (!code || code === 0) {
+    return 'CORS / Bloqueo de origen';
+  }
+  return `Stream offline (${code})`;
+}
+
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   channel,
   autoPlay,
@@ -64,11 +102,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   sleepRemainingSec,
   onSetSleepMinutes,
   onPlaybackActivated,
+  isAutoSkipping,
+  autoSkipAttempts,
+  onStartAutoSkip,
+  onCancelAutoSkip,
+  onStreamSuccess,
+  onStreamFatalError,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const onStreamSuccessRef = useRef(onStreamSuccess);
+  const onStreamFatalErrorRef = useRef(onStreamFatalError);
+  const isAutoSkippingRef = useRef(isAutoSkipping);
+
+  useEffect(() => {
+    onStreamSuccessRef.current = onStreamSuccess;
+    onStreamFatalErrorRef.current = onStreamFatalError;
+    isAutoSkippingRef.current = isAutoSkipping;
+  }, [onStreamSuccess, onStreamFatalError, isAutoSkipping]);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
@@ -78,6 +131,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [isPiPActive, setIsPiPActive] = useState(false);
   const [showStatic, setShowStatic] = useState(false);
   const [signalError, setSignalError] = useState<string | null>(null);
+  const [signalErrorDetail, setSignalErrorDetail] = useState<string | null>(null);
   const [streamIndex, setStreamIndex] = useState(0);
   const [retrySeed, setRetrySeed] = useState(0);
 
@@ -134,6 +188,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   useEffect(() => {
     setStreamIndex(0);
     setSignalError(null);
+    setSignalErrorDetail(null);
     setQualityLevels([]);
     setSelectedQuality(-1);
     setShowQualityMenu(false);
@@ -150,8 +205,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     const activeStream = channel.streams[streamIndex];
     if (!activeStream) {
-      setSignalError('Señal no disponible (posible bloqueo regional/CORS o canal fuera de línea)');
+      setSignalError('Señal no disponible');
+      setSignalErrorDetail('Stream offline (404/503)');
       setIsBuffering(false);
+      onStreamFatalErrorRef.current();
       return;
     }
 
@@ -162,25 +219,28 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
 
     setSignalError(null);
+    setSignalErrorDetail(null);
     setIsBuffering(autoPlay);
     setQualityLevels([]);
     setSelectedQuality(-1);
 
     let mediaRecoveryAttempts = 0;
+    let networkRecoveryAttempts = 0;
 
-    const tryFallbackOrFail = () => {
+    const tryFallbackOrFail = (reason: string) => {
       if (streamIndex + 1 < channel.streams.length) {
         setStreamIndex((prev) => prev + 1);
       } else {
         setIsBuffering(false);
         setIsPlaying(false);
-        setSignalError(
-          'Señal no disponible (posible bloqueo regional/CORS o canal fuera de línea)',
-        );
+        setSignalError('Señal no disponible');
+        setSignalErrorDetail(reason);
+        onStreamFatalErrorRef.current();
       }
     };
 
     const startPlaybackIfAllowed = () => {
+      onStreamSuccessRef.current();
       if (!autoPlay) {
         video.pause();
         setIsPlaying(false);
@@ -194,7 +254,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           setIsBuffering(false);
         })
         .catch(() => {
-          // Si el navegador bloquea autoplay con audio, intentamos mutear o dejar en pausa
+          // Si el navegador bloquea autoplay con audio, dejamos en pausa lista para reproducir
           setIsPlaying(false);
           setIsBuffering(false);
         });
@@ -203,11 +263,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
-        lowLatencyMode: true,
+        lowLatencyMode: false,
         backBufferLength: 30,
         maxBufferLength: 20,
-        manifestLoadingTimeOut: 12000,
-        levelLoadingTimeOut: 12000,
+        manifestLoadingTimeOut: isAutoSkippingRef.current ? 6000 : 10000,
+        levelLoadingTimeOut: isAutoSkippingRef.current ? 6000 : 10000,
+        fragLoadingTimeOut: 12000,
+        manifestLoadingMaxRetry: isAutoSkippingRef.current ? 1 : 2,
+        manifestLoadingRetryDelay: 900,
+        levelLoadingMaxRetry: isAutoSkippingRef.current ? 1 : 2,
+        fragLoadingMaxRetry: 2,
+        fragLoadingRetryDelay: 900,
       });
 
       hlsRef.current = hls;
@@ -240,14 +306,31 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           return;
         }
 
+        const statusCode = data.response?.code;
+        const isHardHttpBlock =
+          statusCode === 401 || statusCode === 403 || statusCode === 404 || statusCode === 410;
+
+        // Reintento suave en errores de red transitorios antes de marcar el canal como caído
+        if (
+          data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+          !isHardHttpBlock &&
+          !isAutoSkippingRef.current &&
+          networkRecoveryAttempts < 1
+        ) {
+          networkRecoveryAttempts += 1;
+          hls.startLoad();
+          return;
+        }
+
+        const reason = classifyHlsError(data);
         hls.destroy();
         hlsRef.current = null;
-        tryFallbackOrFail();
+        tryFallbackOrFail(reason);
       });
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = activeStream.url;
       const onLoaded = () => startPlaybackIfAllowed();
-      const onErr = () => tryFallbackOrFail();
+      const onErr = () => tryFallbackOrFail('Stream offline (404/503) o formato no soportado');
       video.addEventListener('loadedmetadata', onLoaded, { once: true });
       video.addEventListener('error', onErr, { once: true });
       return () => {
@@ -255,7 +338,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         video.removeEventListener('error', onErr);
       };
     } else {
-      setSignalError('Tu navegador no soporta reproducción HLS.');
+      setSignalError('Señal no disponible');
+      setSignalErrorDetail('Formato no soportado');
       setIsBuffering(false);
     }
 
@@ -460,35 +544,63 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </button>
         )}
 
-        {/* Indicador de buffering */}
-        {channel && isBuffering && !signalError && !showStatic && (
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-black/45">
+        {/* Indicador de buffering o Auto-Skip buscando canal activo */}
+        {channel && (isBuffering || isAutoSkipping) && !signalError && !showStatic && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/55 p-4 text-center">
             <RefreshCw className="w-8 h-8 text-purple-400 animate-spin" />
-            <span className="mt-2 rounded-full bg-obsidian-950/85 px-3 py-1 text-xs font-medium text-purple-200 border border-purple-500/30">
-              Sintonizando señal...
+            <span className="mt-2 rounded-full bg-obsidian-950/90 px-3.5 py-1 text-xs font-medium text-purple-200 border border-purple-500/35">
+              {isAutoSkipping
+                ? `Buscando canal activo... (${autoSkipAttempts}) · ${channel.name}`
+                : 'Sintonizando señal...'}
             </span>
+            {isAutoSkipping && (
+              <button
+                type="button"
+                onClick={onCancelAutoSkip}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-obsidian-700 bg-obsidian-900/95 hover:border-red-500/50 hover:text-red-300 px-3 py-1.5 text-xs font-medium text-zinc-300 transition-colors"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                Detener búsqueda
+              </button>
+            )}
           </div>
         )}
 
         {/* Pantalla limpia de Error de Señal (CORS / Geobloqueo / Offline) */}
-        {channel && signalError && !showStatic && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-obsidian-950/95 crt-scanlines p-6 text-center">
+        {channel && signalError && !showStatic && !isAutoSkipping && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-obsidian-950/95 crt-scanlines p-5 sm:p-6 text-center">
             <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-purple-500/40 bg-purple-600/15 text-purple-300">
               <WifiOff className="w-6 h-6" />
             </div>
             <p className="text-sm font-semibold text-zinc-100 max-w-md">{signalError}</p>
-            <p className="mt-1 text-xs text-zinc-400">
+            {signalErrorDetail && (
+              <span className="mt-1.5 inline-flex items-center rounded-full border border-purple-500/35 bg-purple-600/15 px-2.5 py-0.5 font-mono text-[11px] text-purple-200">
+                Motivo: {signalErrorDetail}
+              </span>
+            )}
+            <p className="mt-1.5 text-xs text-zinc-400">
               Canal: <span className="text-zinc-200 font-medium">{channel.name}</span>
             </p>
-            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              {hasChannels && (
+                <button
+                  type="button"
+                  onClick={onStartAutoSkip}
+                  className="inline-flex items-center gap-2 rounded-xl bg-purple-600 hover:bg-purple-500 px-4 py-2.5 text-xs font-semibold text-white shadow-lg shadow-purple-600/30 transition-colors"
+                >
+                  <Radar className="w-4 h-4" />
+                  Siguiente canal activo (Auto-Skip)
+                </button>
+              )}
+
               {hasChannels && (
                 <button
                   type="button"
                   onClick={onNextChannel}
-                  className="inline-flex items-center gap-2 rounded-xl bg-purple-600 hover:bg-purple-500 px-4 py-2.5 text-xs font-semibold text-white shadow-lg shadow-purple-600/30 transition-colors"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-obsidian-700 bg-obsidian-850 hover:border-purple-500/50 px-3.5 py-2.5 text-xs font-medium text-zinc-200 transition-colors"
                 >
-                  <SkipForward className="w-4 h-4" />
-                  Siguiente canal activo
+                  <SkipForward className="w-3.5 h-3.5" />
+                  Siguiente
                 </button>
               )}
 
@@ -569,6 +681,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <Lock className="w-3 h-3" />
                   HTTPS
                 </span>
+                {channel.isVerified && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-purple-500/40 bg-purple-600/15 px-2 py-0.5 text-[10px] font-semibold text-purple-200">
+                    <BadgeCheck className="w-3 h-3 text-purple-400" />
+                    Verificado
+                  </span>
+                )}
                 {channel.streams.length > 1 && (
                   <button
                     type="button"

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BadgeCheck,
   Compass,
   EyeOff,
   Film,
@@ -21,7 +22,13 @@ import {
   X,
 } from 'lucide-react';
 import { CATEGORY_LABELS_ES, FEATURED_CATEGORIES } from '../services/iptvService';
-import { CountryFilter, CountryInfo, GuideTab, TVChannel } from '../types/tv';
+import {
+  CountryFilter,
+  CountryInfo,
+  GuideTab,
+  QuickCountryCounts,
+  TVChannel,
+} from '../types/tv';
 
 interface ChannelGuideProps {
   channels: TVChannel[];
@@ -47,12 +54,12 @@ interface ChannelGuideProps {
   onRestoreHidden: () => void;
   customCount: number;
   favoritesCount: number;
-  japanCount: number;
+  quickCountryCounts: QuickCountryCounts;
 }
 
 const PAGE_SIZE = 40;
 
-const QUICK_COUNTRIES: Array<{ id: CountryFilter; label: string }> = [
+const QUICK_COUNTRIES: Array<{ id: keyof QuickCountryCounts; label: string }> = [
   { id: 'CO', label: '🇨🇴 Colombia' },
   { id: 'JP', label: '🇯🇵 Japón' },
   { id: 'LATAM', label: '🌎 Latam' },
@@ -138,7 +145,7 @@ export const ChannelGuide: React.FC<ChannelGuideProps> = ({
   onRestoreHidden,
   customCount,
   favoritesCount,
-  japanCount,
+  quickCountryCounts,
 }) => {
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
@@ -249,7 +256,7 @@ export const ChannelGuide: React.FC<ChannelGuideProps> = ({
         {/* Filtros de país y categoría (solo en pestaña Guía) */}
         {activeTab === 'guide' && (
           <>
-            {/* Países rápidos */}
+            {/* Países rápidos con conteo real */}
             <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-thin">
               {QUICK_COUNTRIES.map((qc) => (
                 <button
@@ -262,7 +269,8 @@ export const ChannelGuide: React.FC<ChannelGuideProps> = ({
                       : 'border-obsidian-700 bg-obsidian-950/70 text-zinc-400 hover:text-zinc-200 hover:border-obsidian-700'
                   }`}
                 >
-                  {qc.id === 'JP' ? `${qc.label} (${japanCount})` : qc.label}
+                  {qc.label}{' '}
+                  <span className="text-[10px] opacity-75">({quickCountryCounts[qc.id]})</span>
                 </button>
               ))}
             </div>
@@ -433,6 +441,15 @@ export const ChannelGuide: React.FC<ChannelGuideProps> = ({
                       >
                         {channel.name}
                       </p>
+                      {channel.isVerified && (
+                        <span
+                          title="Señal curada y verificada (Free-TV/IPTV)"
+                          className="shrink-0 inline-flex items-center gap-0.5 rounded-full border border-purple-500/40 bg-purple-600/15 px-1.5 py-0.2 text-[9px] font-semibold text-purple-200"
+                        >
+                          <BadgeCheck className="w-2.5 h-2.5 text-purple-400" />
+                          Verificado
+                        </span>
+                      )}
                     </div>
                     <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-zinc-400">
                       <span className="rounded bg-obsidian-950 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 border border-obsidian-700/70">

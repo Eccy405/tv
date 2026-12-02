@@ -7,12 +7,15 @@ import { VideoPlayer } from './components/VideoPlayer';
 import {
   clearCatalogCache,
   fetchIptvCatalog,
+  isSafeChannel,
   LATAM_CODES,
   loadCustomChannels,
+  loadFailedSessionChannels,
   loadFavorites,
   loadHiddenSessionChannels,
   loadLastChannel,
   saveCustomChannels,
+  saveFailedSessionChannels,
   saveFavorites,
   saveHiddenSessionChannels,
   saveLastChannel,
@@ -39,6 +42,10 @@ export function App() {
   const [hiddenSessionIds, setHiddenSessionIds] = useState<string[]>(() =>
     loadHiddenSessionChannels(),
   );
+  const [failedSessionIds, setFailedSessionIds] = useState<string[]>(() =>
+    loadFailedSessionChannels(),
+  );
+  const [hideFailedInSession, setHideFailedInSession] = useState(true);
 
   // Último canal visto restaurado en estado pausado
   const [activeChannel, setActiveChannel] = useState<TVChannel | null>(() => loadLastChannel());
@@ -115,7 +122,15 @@ export function App() {
   }, [sleepRemainingSec]);
 
   const favoritesSet = useMemo(() => new Set(favorites), [favorites]);
-  const hiddenSet = useMemo(() => new Set(hiddenSessionIds), [hiddenSessionIds]);
+  const hiddenSet = useMemo(() => {
+    const set = new Set(hiddenSessionIds);
+    if (hideFailedInSession) {
+      for (const id of failedSessionIds) {
+        set.add(id);
+      }
+    }
+    return set;
+  }, [hiddenSessionIds, failedSessionIds, hideFailedInSession]);
 
   const allCombinedChannels = useMemo(
     () => [...customChannels, ...catalogChannels],
@@ -175,9 +190,11 @@ export function App() {
       }
 
       if (query) {
-        return ch.name.toLowerCase().includes(query);
+        if (!ch.name.toLowerCase().includes(query)) return false;
       }
-      return true;
+
+      // Barrera estricta anti-NSFW en última capa del pipeline
+      return isSafeChannel(ch);
     });
   }, [
     activeTab,
@@ -247,17 +264,32 @@ export function App() {
     setAutoSkipAttempts(0);
   }, []);
 
-  const handleStreamFatalError = useCallback(() => {
-    if (!isAutoSkipping) return;
-    const maxAttempts = Math.min(filteredChannels.length, 15);
-    if (autoSkipAttempts >= maxAttempts || filteredChannels.length <= 1) {
-      setIsAutoSkipping(false);
-      setAutoSkipAttempts(0);
-      return;
-    }
-    setAutoSkipAttempts((prev) => prev + 1);
-    stepChannelInternal(1);
-  }, [isAutoSkipping, autoSkipAttempts, filteredChannels.length, stepChannelInternal]);
+  const handleStreamFatalError = useCallback(
+    (failedChannelId: string) => {
+      // Registrar canal caído/bloqueado en sesión para ocultarlo si el filtro está activo
+      setFailedSessionIds((prev) => {
+        if (prev.includes(failedChannelId)) return prev;
+        const next = [...prev, failedChannelId];
+        saveFailedSessionChannels(next);
+        return next;
+      });
+
+      if (!isAutoSkipping) return;
+      const candidates = filteredChannels.filter((c) => c.id !== failedChannelId);
+      const maxAttempts = Math.min(filteredChannels.length, 15);
+      if (autoSkipAttempts >= maxAttempts || candidates.length === 0) {
+        setIsAutoSkipping(false);
+        setAutoSkipAttempts(0);
+        return;
+      }
+      const currentIdx = filteredChannels.findIndex((c) => c.id === failedChannelId);
+      const nextChannel =
+        candidates[currentIdx === -1 ? 0 : currentIdx % candidates.length] ?? candidates[0];
+      setAutoSkipAttempts((prev) => prev + 1);
+      selectChannelInternal(nextChannel);
+    },
+    [isAutoSkipping, autoSkipAttempts, filteredChannels, selectChannelInternal],
+  );
 
   // Cancelar auto-skip si el usuario cambia de pestaña o filtros
   useEffect(() => {
@@ -326,6 +358,8 @@ export function App() {
   const handleRestoreHidden = useCallback(() => {
     setHiddenSessionIds([]);
     saveHiddenSessionChannels([]);
+    setFailedSessionIds([]);
+    saveFailedSessionChannels([]);
   }, []);
 
   const handleImportCustomChannels = useCallback(
@@ -458,6 +492,9 @@ export function App() {
             loadError={loadError}
             onRefreshCatalog={() => loadCatalog(true)}
             hiddenCount={hiddenSessionIds.length}
+            failedCount={failedSessionIds.length}
+            hideFailedInSession={hideFailedInSession}
+            onToggleHideFailed={() => setHideFailedInSession((prev) => !prev)}
             onRestoreHidden={handleRestoreHidden}
             customCount={customChannels.length}
             favoritesCount={favorites.length}

@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Hls, { ErrorData } from 'hls.js';
 import {
   BadgeCheck,
+  Check,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   EyeOff,
   Heart,
   Lock,
@@ -44,7 +46,7 @@ interface VideoPlayerProps {
   onStartAutoSkip: () => void;
   onCancelAutoSkip: () => void;
   onStreamSuccess: () => void;
-  onStreamFatalError: () => void;
+  onStreamFatalError: (channelId: string) => void;
 }
 
 const SLEEP_OPTIONS: Array<{ value: SleepTimerMinutes; label: string }> = [
@@ -132,6 +134,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [showStatic, setShowStatic] = useState(false);
   const [signalError, setSignalError] = useState<string | null>(null);
   const [signalErrorDetail, setSignalErrorDetail] = useState<string | null>(null);
+  const [isCorsError, setIsCorsError] = useState(false);
+  const [copiedVlc, setCopiedVlc] = useState(false);
   const [streamIndex, setStreamIndex] = useState(0);
   const [retrySeed, setRetrySeed] = useState(0);
 
@@ -189,6 +193,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setStreamIndex(0);
     setSignalError(null);
     setSignalErrorDetail(null);
+    setIsCorsError(false);
+    setCopiedVlc(false);
     setQualityLevels([]);
     setSelectedQuality(-1);
     setShowQualityMenu(false);
@@ -207,8 +213,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (!activeStream) {
       setSignalError('Señal no disponible');
       setSignalErrorDetail('Stream offline (404/503)');
+      setIsCorsError(false);
       setIsBuffering(false);
-      onStreamFatalErrorRef.current();
+      onStreamFatalErrorRef.current(channel.id);
       return;
     }
 
@@ -220,6 +227,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     setSignalError(null);
     setSignalErrorDetail(null);
+    setIsCorsError(false);
+    setCopiedVlc(false);
     setIsBuffering(autoPlay);
     setQualityLevels([]);
     setSelectedQuality(-1);
@@ -235,7 +244,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         setIsPlaying(false);
         setSignalError('Señal no disponible');
         setSignalErrorDetail(reason);
-        onStreamFatalErrorRef.current();
+        setIsCorsError(reason.toLowerCase().includes('cors'));
+        onStreamFatalErrorRef.current(channel.id);
       }
     };
 
@@ -473,6 +483,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [toggleMute, toggleFullscreen, togglePlay]);
 
+  const handleCopyStreamUrl = useCallback(async () => {
+    if (!channel) return;
+    const url = channel.streams[streamIndex]?.url ?? channel.streams[0]?.url;
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = url;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+    }
+    setCopiedVlc(true);
+    window.setTimeout(() => setCopiedVlc(false), 2500);
+  }, [channel, streamIndex]);
+
   const currentQualityLabel =
     selectedQuality === -1
       ? 'Auto'
@@ -590,6 +620,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 >
                   <Radar className="w-4 h-4" />
                   Siguiente canal activo (Auto-Skip)
+                </button>
+              )}
+
+              {isCorsError && channel.streams.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleCopyStreamUrl}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition-colors ${
+                    copiedVlc
+                      ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+                      : 'border-purple-500/50 bg-purple-600/15 hover:bg-purple-600/25 text-purple-200'
+                  }`}
+                >
+                  {copiedVlc ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedVlc ? '¡Copiado!' : 'Copiar enlace .m3u8 (VLC)'}
                 </button>
               )}
 

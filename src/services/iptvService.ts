@@ -14,7 +14,7 @@ import {
 const API_BASE = 'https://iptv-org.github.io/api';
 const FREE_TV_PLAYLIST_URL = 'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8';
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutos
-const CACHE_SCHEMA_VERSION = 2;
+const CACHE_SCHEMA_VERSION = 3;
 
 export const STORAGE_KEYS = {
   CATALOG_CACHE: 'bdtv_catalog_cache_v1',
@@ -22,6 +22,7 @@ export const STORAGE_KEYS = {
   CUSTOM_CHANNELS: 'bdtv_custom_channels_v1',
   LAST_CHANNEL: 'bdtv_last_channel_v1',
   HIDDEN_SESSION: 'bdtv_hidden_session_v1',
+  FAILED_SESSION: 'bdtv_failed_session_v1',
 } as const;
 
 export const LATAM_CODES = new Set<string>([
@@ -112,6 +113,52 @@ interface StoredCatalogCache {
   categories: CategoryInfo[];
 }
 
+export const NSFW_KEYWORD_PATTERN =
+  /\b(xxx|adult|adults|porn|porno|erotic|erotica|18\+|playboy|penthouse|hustler|venus|sex|sexy|brazzers|vivid|private|hot\s*tv|hentai|nsfw)\b/i;
+
+const NSFW_BLOCKED_CATEGORIES = new Set(['xxx', 'adult', 'erotic', 'nsfw']);
+
+/**
+ * Barrera estricta anti-NSFW en última capa.
+ * Bloquea is_nsfw, categorías adultas y palabras clave explícitas en nombre o grupo.
+ */
+export function isSafeChannel(input: {
+  name: string;
+  categories?: string[];
+  is_nsfw?: boolean;
+  group?: string | null;
+}): boolean {
+  if (input.is_nsfw === true) return false;
+  if (
+    Array.isArray(input.categories) &&
+    input.categories.some((cat) => NSFW_BLOCKED_CATEGORIES.has(cat.trim().toLowerCase()))
+  ) {
+    return false;
+  }
+  if (NSFW_KEYWORD_PATTERN.test(input.name)) return false;
+  if (input.group && NSFW_KEYWORD_PATTERN.test(input.group)) return false;
+  return true;
+}
+
+const CURATED_OPEN_CORS_PATTERNS: RegExp[] = [
+  /\bsenal\s*colombia\b/i,
+  /\bcanal\s*institucional\b/i,
+  /\bteleantioquia\b/i,
+  /\btelepacifico\b/i,
+  /\bcanal\s*capital\b/i,
+  /\bdw\s*espanol\b/i,
+  /\bfrance\s*24\b/i,
+  /\bnhk\s*world\b/i,
+];
+
+function isCuratedOpenCorsChannel(name: string): boolean {
+  const normalized = name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return CURATED_OPEN_CORS_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
 /**
  * Valida estrictamente que la URL sea HTTPS válida.
  * Descarta http://, javascript:, data:, etc.
@@ -180,7 +227,7 @@ export function readCatalogCache(): CatalogData | null {
       return null;
     }
     return {
-      channels: parsed.channels.map(fromCompact),
+      channels: parsed.channels.map(fromCompact).filter((ch) => isSafeChannel(ch)),
       countries: parsed.countries,
       categories: parsed.categories,
       fetchedAt: parsed.timestamp,
@@ -337,8 +384,10 @@ function parseFreeTvPlaylist(
 
       pendingNsfw =
         /tvg-nsfw="true"/i.test(line) ||
-        (pendingGroup ? NSFW_PATTERN.test(pendingGroup) : false) ||
-        (pendingName ? NSFW_PATTERN.test(pendingName) : false);
+        !isSafeChannel({
+          name: pendingName ?? '',
+          group: pendingGroup,
+        });
       continue;
     }
 
@@ -507,7 +556,7 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
 
   for (const ch of rawChannels) {
     if (!ch.id || !ch.name) continue;
-    if (ch.is_nsfw === true) continue;
+    if (!isSafeChannel(ch)) continue;
 
     const channelStreams = streamsByChannel.get(ch.id);
     if (!channelStreams || channelStreams.length === 0) continue;
@@ -522,6 +571,7 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
 
     const japanFlag = matchesCountryExtended(ch, 'JP', jpNetworks);
     const colombiaFlag = matchesCountryExtended(ch, 'CO', coNetworks);
+    const openCorsFeatured = isCuratedOpenCorsChannel(ch.name);
     const countryCode = (
       ch.country || (japanFlag ? 'JP' : colombiaFlag ? 'CO' : 'INT')
     ).toUpperCase();
@@ -538,6 +588,7 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
       streams: channelStreams,
       ...(japanFlag ? { isJapan: true } : {}),
       ...(colombiaFlag ? { isColombia: true } : {}),
+      ...(openCorsFeatured ? { isVerified: true } : {}),
     };
 
     mergedChannels.push(tvChannel);
@@ -583,8 +634,14 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
     }
   }
 
-  // Orden prioritario: canales Verificados primero, luego alfabético limpio
-  mergedChannels.sort((a, b) => {
+  // Barrera final anti-NSFW sobre todo el catálogo unificado
+  const safeCatalog = mergedChannels.filter((ch) => isSafeChannel(ch));
+
+  // Orden prioritario: canales públicos abiertos curados (CORS abierto) > Verificados > alfabético
+  safeCatalog.sort((a, b) => {
+    const aCurated = isCuratedOpenCorsChannel(a.name) ? 1 : 0;
+    const bCurated = isCuratedOpenCorsChannel(b.name) ? 1 : 0;
+    if (aCurated !== bCurated) return bCurated - aCurated;
     const aVer = a.isVerified ? 1 : 0;
     const bVer = b.isVerified ? 1 : 0;
     if (aVer !== bVer) return bVer - aVer;
@@ -617,7 +674,7 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
   }));
 
   const result: CatalogData = {
-    channels: mergedChannels,
+    channels: safeCatalog,
     countries,
     categories,
     fetchedAt: Date.now(),
@@ -627,8 +684,6 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
   writeCatalogCache(result);
   return result;
 }
-
-const NSFW_PATTERN = /\b(nsfw|xxx|adult|porn|hentai|18\+)\b/i;
 
 /**
  * Parsea un archivo M3U / M3U8 100% en cliente.
@@ -664,8 +719,10 @@ export function parseM3UContent(content: string): M3UParseResult {
 
       pendingNsfw =
         /tvg-nsfw="true"/i.test(line) ||
-        (pendingGroup ? NSFW_PATTERN.test(pendingGroup) : false) ||
-        (pendingName ? NSFW_PATTERN.test(pendingName) : false);
+        !isSafeChannel({
+          name: pendingName ?? '',
+          group: pendingGroup,
+        });
       continue;
     }
 
@@ -770,11 +827,12 @@ export function loadCustomChannels(): TVChannel[] {
     const raw = localStorage.getItem(STORAGE_KEYS.CUSTOM_CHANNELS);
     const parsed = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(parsed)) return [];
-    // Re-validar HTTPS al cargar por seguridad
+    // Re-validar HTTPS y barrera anti-NSFW al cargar por seguridad
     return parsed.filter(
       (ch): ch is TVChannel =>
         Boolean(ch && typeof ch.id === 'string' && typeof ch.name === 'string' && Array.isArray(ch.streams)) &&
-        ch.streams.some((s: StreamOption) => isValidHttpsUrl(s.url)),
+        ch.streams.some((s: StreamOption) => isValidHttpsUrl(s.url)) &&
+        isSafeChannel(ch),
     );
   } catch {
     return [];
@@ -827,6 +885,24 @@ export function loadHiddenSessionChannels(): string[] {
 export function saveHiddenSessionChannels(ids: string[]): void {
   try {
     sessionStorage.setItem(STORAGE_KEYS.HIDDEN_SESSION, JSON.stringify(ids));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadFailedSessionChannels(): string[] {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_KEYS.FAILED_SESSION);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveFailedSessionChannels(ids: string[]): void {
+  try {
+    sessionStorage.setItem(STORAGE_KEYS.FAILED_SESSION, JSON.stringify(ids));
   } catch {
     // ignore
   }

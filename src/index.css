@@ -32,6 +32,16 @@
   );
 }
 
+/* Ocultar scrollbar horizontal nativo en carruseles de filtros */
+.scrollbar-none {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
 /* Scrollbar discreto estilo Black Dragon */
 .scrollbar-thin::-webkit-scrollbar {
   width: 6px;

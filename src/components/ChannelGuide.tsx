@@ -1,6 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BadgeCheck,
+  ChevronLeft,
+  ChevronRight,
   Compass,
   EyeOff,
   Film,
@@ -21,7 +23,11 @@ import {
   Tv,
   X,
 } from 'lucide-react';
-import { CATEGORY_LABELS_ES, FEATURED_CATEGORIES } from '../services/iptvService';
+import {
+  CATEGORY_LABELS_ES,
+  FEATURED_CATEGORIES,
+  isSafeChannel,
+} from '../services/iptvService';
 import {
   CountryFilter,
   CountryInfo,
@@ -51,6 +57,9 @@ interface ChannelGuideProps {
   loadError: string | null;
   onRefreshCatalog: () => void;
   hiddenCount: number;
+  failedCount: number;
+  hideFailedInSession: boolean;
+  onToggleHideFailed: () => void;
   onRestoreHidden: () => void;
   customCount: number;
   favoritesCount: number;
@@ -121,6 +130,91 @@ function CategoryIcon({ category, className = 'w-3 h-3' }: { category?: string; 
   }
 }
 
+/**
+ * Carrusel horizontal limpio sin scrollbar nativo y con flechas discretas Black Dragon.
+ */
+function HorizontalCarousel({
+  children,
+  ariaLabel,
+}: {
+  children: React.ReactNode;
+  ariaLabel: string;
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [canLeft, setCanLeft] = useState(false);
+  const [canRight, setCanRight] = useState(false);
+
+  const updateScrollEdges = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setCanLeft(el.scrollLeft > 4);
+    setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    updateScrollEdges();
+
+    el.addEventListener('scroll', updateScrollEdges, { passive: true });
+    window.addEventListener('resize', updateScrollEdges);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(updateScrollEdges);
+      observer.observe(el);
+    }
+
+    return () => {
+      el.removeEventListener('scroll', updateScrollEdges);
+      window.removeEventListener('resize', updateScrollEdges);
+      observer?.disconnect();
+    };
+  }, [updateScrollEdges, children]);
+
+  const scrollByAmount = (delta: number) => {
+    scrollRef.current?.scrollBy({ left: delta, behavior: 'smooth' });
+  };
+
+  return (
+    <div className="relative group/carousel">
+      {canLeft && (
+        <div className="pointer-events-none absolute inset-y-0 left-0 z-10 flex items-center bg-gradient-to-r from-obsidian-900 via-obsidian-900/95 to-transparent pr-4">
+          <button
+            type="button"
+            onClick={() => scrollByAmount(-170)}
+            aria-label={`Desplazar ${ariaLabel} a la izquierda`}
+            className="pointer-events-auto flex h-6 w-6 items-center justify-center rounded-lg border border-obsidian-700 bg-obsidian-950/90 text-zinc-400 hover:border-purple-500/60 hover:text-purple-300 transition-colors shadow-md"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      <div
+        ref={scrollRef}
+        aria-label={ariaLabel}
+        className="flex items-center gap-1.5 overflow-x-auto scrollbar-none scroll-smooth"
+      >
+        {children}
+      </div>
+
+      {canRight && (
+        <div className="pointer-events-none absolute inset-y-0 right-0 z-10 flex items-center bg-gradient-to-l from-obsidian-900 via-obsidian-900/95 to-transparent pl-4">
+          <button
+            type="button"
+            onClick={() => scrollByAmount(170)}
+            aria-label={`Desplazar ${ariaLabel} a la derecha`}
+            className="pointer-events-auto flex h-6 w-6 items-center justify-center rounded-lg border border-obsidian-700 bg-obsidian-950/90 text-zinc-400 hover:border-purple-500/60 hover:text-purple-300 transition-colors shadow-md"
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const ChannelGuide: React.FC<ChannelGuideProps> = ({
   channels,
   countries,
@@ -142,6 +236,9 @@ export const ChannelGuide: React.FC<ChannelGuideProps> = ({
   loadError,
   onRefreshCatalog,
   hiddenCount,
+  failedCount,
+  hideFailedInSession,
+  onToggleHideFailed,
   onRestoreHidden,
   customCount,
   favoritesCount,
@@ -154,12 +251,18 @@ export const ChannelGuide: React.FC<ChannelGuideProps> = ({
     setVisibleCount(PAGE_SIZE);
   }, [activeTab, countryFilter, categoryFilter, searchQuery]);
 
-  const visibleChannels = useMemo(
-    () => channels.slice(0, visibleCount),
-    [channels, visibleCount],
+  // Última barrera anti-NSFW en capa de vista
+  const safeChannels = useMemo(
+    () => channels.filter((ch) => isSafeChannel(ch)),
+    [channels],
   );
 
-  const hasMore = visibleCount < channels.length;
+  const visibleChannels = useMemo(
+    () => safeChannels.slice(0, visibleCount),
+    [safeChannels, visibleCount],
+  );
+
+  const hasMore = visibleCount < safeChannels.length;
 
   const isQuickCountry = QUICK_COUNTRIES.some((q) => q.id === countryFilter);
 
@@ -256,8 +359,8 @@ export const ChannelGuide: React.FC<ChannelGuideProps> = ({
         {/* Filtros de país y categoría (solo en pestaña Guía) */}
         {activeTab === 'guide' && (
           <>
-            {/* Países rápidos con conteo real */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-thin">
+            {/* Países rápidos con conteo real (Carrusel limpio con flechas) */}
+            <HorizontalCarousel ariaLabel="países rápidos">
               {QUICK_COUNTRIES.map((qc) => (
                 <button
                   key={qc.id}
@@ -266,16 +369,16 @@ export const ChannelGuide: React.FC<ChannelGuideProps> = ({
                   className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium border transition-colors ${
                     countryFilter === qc.id
                       ? 'border-purple-500 bg-purple-600/25 text-purple-100'
-                      : 'border-obsidian-700 bg-obsidian-950/70 text-zinc-400 hover:text-zinc-200 hover:border-obsidian-700'
+                      : 'border-obsidian-700 bg-obsidian-950/70 text-zinc-400 hover:text-zinc-200 hover:border-purple-500/40'
                   }`}
                 >
                   {qc.label}{' '}
                   <span className="text-[10px] opacity-75">({quickCountryCounts[qc.id]})</span>
                 </button>
               ))}
-            </div>
+            </HorizontalCarousel>
 
-            {/* Selector completo de país + categorías */}
+            {/* Selector completo de país */}
             <div className="flex items-center gap-2">
               <div className="relative flex-1">
                 <Globe className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-zinc-500" />
@@ -298,8 +401,8 @@ export const ChannelGuide: React.FC<ChannelGuideProps> = ({
               </div>
             </div>
 
-            {/* Categorías */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-thin">
+            {/* Categorías destacadas (Carrusel limpio con flechas) */}
+            <HorizontalCarousel ariaLabel="categorías">
               {FEATURED_CATEGORIES.map((cat) => (
                 <button
                   key={cat.id}
@@ -308,31 +411,46 @@ export const ChannelGuide: React.FC<ChannelGuideProps> = ({
                   className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium border transition-colors ${
                     categoryFilter === cat.id
                       ? 'border-purple-500/80 bg-purple-600/20 text-purple-200'
-                      : 'border-obsidian-700/80 bg-obsidian-950/50 text-zinc-400 hover:text-zinc-200'
+                      : 'border-obsidian-700/80 bg-obsidian-950/50 text-zinc-400 hover:text-zinc-200 hover:border-purple-500/40'
                   }`}
                 >
                   {cat.label}
                 </button>
               ))}
-            </div>
+            </HorizontalCarousel>
           </>
         )}
 
-        {/* Barra de estado de la lista */}
-        <div className="flex items-center justify-between text-[11px] text-zinc-500 pt-0.5">
+        {/* Barra de estado de la lista + filtro de caídos/bloqueados */}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500 pt-0.5">
           <span>
-            {channels.length} {channels.length === 1 ? 'canal' : 'canales'} HTTPS
+            {safeChannels.length} {safeChannels.length === 1 ? 'canal' : 'canales'} HTTPS
           </span>
-          {hiddenCount > 0 && (
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onRestoreHidden}
-              className="flex items-center gap-1 text-purple-400 hover:text-purple-300 transition-colors"
+              onClick={onToggleHideFailed}
+              title="Ocultar automáticamente canales que den error 404, 403 o CORS durante esta sesión"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                hideFailedInSession
+                  ? 'border-purple-500/50 bg-purple-600/15 text-purple-200'
+                  : 'border-obsidian-700 bg-obsidian-950/70 text-zinc-400 hover:text-zinc-200'
+              }`}
             >
               <EyeOff className="w-3 h-3" />
-              Restaurar {hiddenCount} ocultos
+              Ocultar caídos{failedCount > 0 ? ` (${failedCount})` : ''}
             </button>
-          )}
+
+            {(hiddenCount > 0 || failedCount > 0) && (
+              <button
+                type="button"
+                onClick={onRestoreHidden}
+                className="text-[10px] text-purple-400 hover:text-purple-300 transition-colors"
+              >
+                Restaurar
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -510,8 +628,8 @@ export const ChannelGuide: React.FC<ChannelGuideProps> = ({
                   onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
                   className="w-full rounded-xl border border-obsidian-700 bg-obsidian-900 hover:border-purple-500/50 hover:bg-obsidian-800 py-2.5 text-xs font-semibold text-purple-300 transition-colors"
                 >
-                  Cargar más ({Math.min(PAGE_SIZE, channels.length - visibleCount)} de{' '}
-                  {channels.length - visibleCount} restantes)
+                  Cargar más ({Math.min(PAGE_SIZE, safeChannels.length - visibleCount)} de{' '}
+                  {safeChannels.length - visibleCount} restantes)
                 </button>
               </div>
             )}

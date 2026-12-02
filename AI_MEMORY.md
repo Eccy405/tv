@@ -17,7 +17,8 @@
     - `@rollup/wasm-node ^4.69.3` incluido explícitamente en `devDependencies`.
     - `overrides`: `{ "rollup": "npm:@rollup/wasm-node@^4.69.3" }` para forzar a Vite/Rollup a usar el motor WebAssembly portátil en Windows sin depender de binarios nativos.
 - **Despliegue:** 100% estático en cliente para **Vercel** (`vercel.json` con cabeceras de seguridad y rewrite SPA).
-- **Repositorio remoto:** `https://github.com/Eccy405/tv.git`.
+- **Repositorio remoto:** `https://github.com/Eccy405/tv.git` (rama `master`).
+- **Preferencia de flujo Git:** Tras verificar `npm run build` en cambios solicitados, realizar siempre `git add .`, `git commit` y `git push origin master` automáticamente para disparar el despliegue en Vercel.
 
 ---
 
@@ -31,9 +32,12 @@
    - Los avatares de los canales se generan localmente de forma determinista con iniciales del canal, icono de categoría de `lucide-react` y degradados oscuros con acentos púrpura (`src/components/ChannelBadge.tsx` / `ChannelGuide.tsx`).
 3. **Procesamiento M3U 100% Cliente:**
    - La importación de archivos `.m3u` / `.m3u8` usa `FileReader` en el navegador y la importación por URL remota usa `fetch` directo en cliente (solo HTTPS, rechazando HTTP y filtrando entradas NSFW). Nada se sube a servidores externos.
-4. **Filtro NSFW Estricto:**
-   - Se excluye cualquier canal de `iptv-org` con `is_nsfw: true`.
-5. **Cabeceras de Seguridad en `vercel.json`:**
+4. **Blindaje Estricto Anti-NSFW (Última Capa):**
+   - `isSafeChannel` en `iptvService.ts` bloquea `is_nsfw: true`, categorías `xxx`/`adult`/`erotic`/`nsfw` y palabras clave explícitas (`xxx`, `adult`, `porn`, `erotic`, `18+`, `playboy`, `penthouse`, `hustler`, `venus`, `sex`, `brazzers`, `vivid`, `private`, `hot tv`, `hentai`, `nsfw`) insensible a mayúsculas.
+   - Se aplica en `iptv-org`, `Free-TV/IPTV`, lectura de caché, importación M3U, y como barrera final en `App.tsx` y `ChannelGuide.tsx`.
+5. **Arquitectura 100% Cliente Estático (Cero Proxy):**
+   - No se utilizan proxies serverless en Vercel (consumo cero de ancho de banda). Los canales con bloqueo CORS de origen muestran el botón **"Copiar enlace .m3u8 (VLC)"** para reproducción nativa en VLC/MPV, reservando la resolución nativa de CORS para la futura versión de escritorio.
+6. **Cabeceras de Seguridad en `vercel.json`:**
    - `Content-Security-Policy`: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' https: blob:; connect-src 'self' https: blob:; worker-src 'self' blob:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`
    - `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`
    - `X-Frame-Options: DENY`
@@ -97,7 +101,8 @@ c:\Tv\
 | `bdtv_favorites_v1` | `localStorage` | Array `string[]` con IDs de canales favoritos. |
 | `bdtv_custom_channels_v1` | `localStorage` | Array `TVChannel[]` con canales agregados manualmente o desde archivos `.m3u` locales. |
 | `bdtv_last_channel_v1` | `localStorage` | Último `TVChannel` sintonizado. Al abrir la app se restaura en **estado pausado** (`autoPlay = false`) para respetar al usuario y evitar reproducción inesperada. |
-| `bdtv_hidden_session_v1` | `sessionStorage` | Array `string[]` de IDs de canales caídos ocultados durante la sesión actual. |
+| `bdtv_hidden_session_v1` | `sessionStorage` | Array `string[]` de IDs de canales ocultados manualmente durante la sesión actual. |
+| `bdtv_failed_session_v1` | `sessionStorage` | Array `string[]` de IDs de canales que dieron `404`/`403`/`CORS` en la sesión (ocultados automáticamente mientras el interruptor **"Ocultar caídos"** esté activo). |
 
 ---
 
@@ -108,7 +113,9 @@ c:\Tv\
 - **Importación de listas `.m3u` por URL HTTPS en cliente:** `fetchAndParseM3UUrl` en `iptvService.ts` y la pestaña `Lista .m3u URL` en `CustomStreamModal.tsx` permiten descargar listas públicas HTTPS directamente en el navegador, filtrando enlaces HTTP y entradas NSFW antes de guardarlas en `bdtv_custom_channels_v1`.
 - **Compresión ligera de caché:** Para evitar superar los ~5 MB de `localStorage`, el caché almacena solo los campos esenciales (`id`, `name`, `country`, `categories`, `streams`) en formato compacto y reconstruye `TVChannel` al leer.
 - **Estática CRT al cambiar de canal:** Un `<canvas>` superpuesto dibuja ruido monocromático con tinte violeta y líneas de escaneo durante **180ms** al cambiar de canal, creando una transición estilo televisor retro sin dependencias externas.
-- **Manejo resiliente de errores HLS y Auto-Skip inteligente:** `hls.js` se configura con `enableWorker: true`, `lowLatencyMode: false` (mayor compatibilidad con TV abierta sin LL-HLS) y reintentos suaves ante errores de red transitorios (`manifestLoadingMaxRetry`/`levelLoadingMaxRetry`/`fragLoadingMaxRetry` + `hls.startLoad()`). Clasifica fallos fatales mostrando el motivo técnico breve (`CORS / Bloqueo de origen`, `Stream offline (404/503)`, `Formato no soportado`), intenta fallback automático entre streams del mismo canal y ofrece **Probar siguiente canal que funcione** (auto-skip inteligente hasta 15 intentos con botón **Detener búsqueda**), **Siguiente**, **Reintentar** y **Ocultar en esta sesión**.
+- **Curaduría de alta disponibilidad (CORS abierto):** `iptvService.ts` prioriza con insignia `Verificado` y al inicio del catálogo (`schemaVersion: 3`) señales públicas abiertas de Colombia e internacionales (`Señal Colombia`, `Canal Institucional`, `Teleantioquia`, `Telepacífico`, `Canal Capital`, `DW Español`, `France 24`, `NHK World`).
+- **Carruseles sin scrollbar nativo:** Las filas horizontales de países rápidos y categorías en `ChannelGuide.tsx` usan `HorizontalCarousel` con `.scrollbar-none` y flechas discretas `<` / `>` con desplazamiento suave (`scrollBy({ behavior: 'smooth' })`) que se ocultan automáticamente en los extremos.
+- **Manejo resiliente de errores HLS, copiado VLC y Auto-Skip inteligente:** `hls.js` se configura con `enableWorker: true`, `lowLatencyMode: false` y reintentos suaves ante errores de red transitorios. Ante error fatal registra el canal en `bdtv_failed_session_v1` (ocultado automáticamente con el toggle **"Ocultar caídos"** activo por defecto), muestra el motivo técnico breve (`CORS / Bloqueo de origen`, `Stream offline (404/503)`, `Formato no soportado`), ofrece **"Copiar enlace .m3u8 (VLC)"** con confirmación `¡Copiado!` cuando es error CORS, y **"Siguiente canal activo (Auto-Skip)"** para saltar automáticamente al primer stream que abra en navegador.
 - **Atajos de teclado:** `ArrowUp` / `ArrowDown` (CH- / CH+), `M` (Mute), `F` (Fullscreen), `Space` (Play/Pause) — desactivados automáticamente cuando el foco está en un `<input>`, `<textarea>` o `<select>`.
 
 ---
@@ -120,3 +127,4 @@ c:\Tv\
 - **2026-12-02 — Optimización de despliegue en Vercel (v1.1.1):** Configuración explícita de `framework: vite`, `installCommand`, `buildCommand`, `outputDirectory`, HSTS (`Strict-Transport-Security`), caché inmutable para `/assets/*` y tipo MIME/caché para `manifest.webmanifest` en `vercel.json`.
 - **2026-12-02 — Compatibilidad HLS en Vercel, diagnóstico técnico y Auto-Skip (v1.2.0):** Ajuste de CSP (`connect-src 'self' https: blob:`) y `Referrer-Policy: strict-origin-when-cross-origin` en `vercel.json`; `lowLatencyMode: false` + reintentos suaves de red en `hls.js`; diagnóstico técnico breve en errores (`CORS / Bloqueo de origen`, `Stream offline (404/503)`, `Formato no soportado`) y auto-skip inteligente ("Siguiente canal activo (Auto-Skip)") en `VideoPlayer.tsx` y `App.tsx`.
 - **2026-12-02 — Motor Multi-Fuente Curado Free-TV/IPTV y Categorías Destacadas (v1.3.0):** Integración de `Free-TV/IPTV` (`playlist.m3u8`) parseada 100% en cliente (solo HTTPS, cero `tvg-logo`), deduplicación inteligente con insignia **`Verificado`** y prioridad en listados/fallback, extracción ampliada para `JP` y `CO`, conteos reales en todos los botones rápidos de países y filtros destacados (`Verificados`, `Anime / Animación`, `Cine y Series`, `Noticias`, `Música`, `Deportes`).
+- **2026-12-02 — Opción 100% estática, Copiar VLC, Carruseles con flechas y Blindaje Anti-NSFW (v1.4.0):** Decisión firme de arquitectura 100% estática sin proxy; botón **"Copiar enlace .m3u8 (VLC)"** en errores CORS; auto-ocultamiento de canales caídos/bloqueados en sesión (`bdtv_failed_session_v1` + toggle en guía); carruseles horizontales con flechas `<`/`>` y `.scrollbar-none`; blindaje estricto anti-NSFW en última capa (`isSafeChannel`); curaduría prioritaria de canales públicos de alta disponibilidad (`Señal Colombia`, `Canal Institucional`, `Teleantioquia`, `DW Español`, `France 24`, `NHK World`).

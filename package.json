@@ -1,0 +1,32 @@
+{
+  "name": "black-dragon-tv",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Televisión abierta y canales públicos gratuitos por internet. Minimalista, privada y 100% libre de anuncios o rastreadores.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "hls.js": "^1.5.18",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@rollup/wasm-node": "^4.69.3",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react-swc": "^3.8.0",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.6.3",
+    "vite": "^6.0.7"
+  },
+  "overrides": {
+    "rollup": "npm:@rollup/wasm-node@^4.69.3"
+  }
+}

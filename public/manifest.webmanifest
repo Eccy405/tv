@@ -1,0 +1,17 @@
+{
+  "name": "Black Dragon TV",
+  "short_name": "Dragon TV",
+  "description": "Televisión abierta y canales públicos gratuitos por internet. Minimalista, privada, solo HTTPS y 100% libre de anuncios.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#9333ea",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -47,12 +47,14 @@ interface ChannelGuideProps {
   onRestoreHidden: () => void;
   customCount: number;
   favoritesCount: number;
+  japanCount: number;
 }
 
 const PAGE_SIZE = 40;
 
 const QUICK_COUNTRIES: Array<{ id: CountryFilter; label: string }> = [
   { id: 'CO', label: '🇨🇴 Colombia' },
+  { id: 'JP', label: '🇯🇵 Japón' },
   { id: 'LATAM', label: '🌎 Latam' },
   { id: 'ES', label: '🇪🇸 España' },
   { id: 'US', label: '🇺🇸 EE.UU.' },
@@ -136,6 +138,7 @@ export const ChannelGuide: React.FC<ChannelGuideProps> = ({
   onRestoreHidden,
   customCount,
   favoritesCount,
+  japanCount,
 }) => {
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
@@ -259,7 +262,7 @@ export const ChannelGuide: React.FC<ChannelGuideProps> = ({
                       : 'border-obsidian-700 bg-obsidian-950/70 text-zinc-400 hover:text-zinc-200 hover:border-obsidian-700'
                   }`}
                 >
-                  {qc.label}
+                  {qc.id === 'JP' ? `${qc.label} (${japanCount})` : qc.label}
                 </button>
               ))}
             </div>

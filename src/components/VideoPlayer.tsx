@@ -569,6 +569,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <Lock className="w-3 h-3" />
                   HTTPS
                 </span>
+                {channel.streams.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setStreamIndex((prev) => (prev + 1) % channel.streams.length)
+                    }
+                    title="Alternar entre señales HTTPS disponibles de este canal"
+                    className="rounded-md border border-purple-500/40 bg-purple-600/15 hover:bg-purple-600/30 px-1.5 py-0.5 font-mono text-[10px] text-purple-200 transition-colors"
+                  >
+                    Señal {streamIndex + 1}/{channel.streams.length}
+                  </button>
+                )}
               </div>
             )}
           </div>

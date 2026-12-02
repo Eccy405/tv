@@ -2,6 +2,9 @@ export interface RawIptvChannel {
   id: string;
   name: string;
   country: string;
+  subdivision?: string | null;
+  network?: string | null;
+  broadcast_area?: string[];
   categories?: string[];
   is_nsfw?: boolean;
 }
@@ -36,6 +39,7 @@ export interface TVChannel {
   categories: string[];
   streams: StreamOption[];
   isCustom?: boolean;
+  isJapan?: boolean;
 }
 
 export interface CountryInfo {
@@ -60,7 +64,7 @@ export interface CatalogData {
 
 export type GuideTab = 'guide' | 'favorites' | 'custom';
 
-export type CountryFilter = 'CO' | 'LATAM' | 'ES' | 'US' | 'ALL' | string;
+export type CountryFilter = 'CO' | 'JP' | 'LATAM' | 'ES' | 'US' | 'ALL' | string;
 
 export type SleepTimerMinutes = 0 | 15 | 30 | 60;
 
@@ -75,4 +79,5 @@ export interface QualityLevel {
 export interface M3UParseResult {
   channels: TVChannel[];
   skippedNonHttps: number;
+  skippedNsfw?: number;
 }

@@ -117,6 +117,14 @@ export function App() {
     [customChannels, catalogChannels],
   );
 
+  const japanCount = useMemo(
+    () =>
+      catalogChannels.filter(
+        (ch) => !hiddenSet.has(ch.id) && (ch.country === 'JP' || ch.isJapan === true),
+      ).length,
+    [catalogChannels, hiddenSet],
+  );
+
   // Lista filtrada según pestaña, país, categoría, búsqueda y canales ocultos
   const filteredChannels = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -136,6 +144,8 @@ export function App() {
       if (activeTab === 'guide') {
         if (countryFilter === 'LATAM') {
           if (!LATAM_CODES.has(ch.country)) return false;
+        } else if (countryFilter === 'JP') {
+          if (ch.country !== 'JP' && !ch.isJapan) return false;
         } else if (countryFilter !== 'ALL') {
           if (ch.country !== countryFilter) return false;
         }
@@ -373,6 +383,7 @@ export function App() {
             onRestoreHidden={handleRestoreHidden}
             customCount={customChannels.length}
             favoritesCount={favorites.length}
+            japanCount={japanCount}
           />
         </div>
       </main>

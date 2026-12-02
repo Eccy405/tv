@@ -30,7 +30,7 @@
    - **NUNCA** renderizar `<img src={channel.logo}>` ni cargar fuentes, imágenes, scripts o analytics de terceros.
    - Los avatares de los canales se generan localmente de forma determinista con iniciales del canal, icono de categoría de `lucide-react` y degradados oscuros con acentos púrpura (`src/components/ChannelBadge.tsx` / `ChannelGuide.tsx`).
 3. **Procesamiento M3U 100% Cliente:**
-   - La importación de archivos `.m3u` / `.m3u8` usa `FileReader` en el navegador. Nada se sube a servidores externos.
+   - La importación de archivos `.m3u` / `.m3u8` usa `FileReader` en el navegador y la importación por URL remota usa `fetch` directo en cliente (solo HTTPS, rechazando HTTP y filtrando entradas NSFW). Nada se sube a servidores externos.
 4. **Filtro NSFW Estricto:**
    - Se excluye cualquier canal de `iptv-org` con `is_nsfw: true`.
 5. **Cabeceras de Seguridad en `vercel.json`:**
@@ -102,7 +102,9 @@ c:\Tv\
 
 ## 6. Decisiones Técnicas Relevantes
 
-- **Cruce de `channels.json` y `streams.json`:** Se agrupan todos los streams HTTPS válidos por `channel` ID en un `Map<string, StreamOption[]>`. Cada canal conserva sus múltiples streams (si los tiene) para intentar fallback automático antes de mostrar pantalla de error.
+- **Cruce de `channels.json` y `streams.json`:** Se agrupan todos los streams HTTPS válidos por `channel` ID en un `Map<string, StreamOption[]>`. Cada canal conserva **todos** sus streams HTTPS disponibles (sin recorte) para fallback automático y alternancia manual (`Señal 1/N` en `VideoPlayer.tsx`).
+- **Extracción ampliada de Japón (`JP`):** Además de `country === 'JP'`, `iptvService.ts` detecta canales con `subdivision` `JP-*`, canales pertenecientes a redes japonesas (`network` presente en canales `JP`) y canales cuyo `broadcast_area` incluya `JP` / `c/JP` / `s/JP-*`, marcándolos con `isJapan: true` (campo compacto `j: 1` en caché). `ChannelGuide.tsx` expone el acceso directo `🇯🇵 Japón (N)` con el contador exacto de canales disponibles.
+- **Importación de listas `.m3u` por URL HTTPS en cliente:** `fetchAndParseM3UUrl` en `iptvService.ts` y la pestaña `Lista .m3u URL` en `CustomStreamModal.tsx` permiten descargar listas públicas HTTPS directamente en el navegador, filtrando enlaces HTTP y entradas NSFW antes de guardarlas en `bdtv_custom_channels_v1`.
 - **Compresión ligera de caché:** Para evitar superar los ~5 MB de `localStorage`, el caché almacena solo los campos esenciales (`id`, `name`, `country`, `categories`, `streams`) en formato compacto y reconstruye `TVChannel` al leer.
 - **Estática CRT al cambiar de canal:** Un `<canvas>` superpuesto dibuja ruido monocromático con tinte violeta y líneas de escaneo durante **180ms** al cambiar de canal, creando una transición estilo televisor retro sin dependencias externas.
 - **Manejo resiliente de errores HLS:** Captura `Hls.Events.ERROR`. Ante `mediaError` intenta `hls.recoverMediaError()` una vez; ante error fatal de red/CORS intenta siguiente stream alternativo del mismo canal si existe; si falla definitivamente, muestra pantalla limpia de "Señal no disponible" con acciones: **Siguiente canal activo**, **Reintentar** y **Ocultar en esta sesión**.
@@ -113,3 +115,5 @@ c:\Tv\
 ## 7. Registro de Cambios (Changelog para Agentes)
 
 - **2026-12-02 — Creación inicial (v1.0.0):** Estructura base completa de Black Dragon TV, configuración `@rollup/wasm-node`, servicio `iptv-org` con caché de 5 min y filtro HTTPS/NSFW, motor `hls.js` con estática CRT, selector de calidad, PiP, sleep timer, importador M3U local, PWA y cabeceras `vercel.json`.
+- **2026-12-02 — Soporte ampliado Japón (`JP`) e importación M3U por URL HTTPS (v1.1.0):** Cruce ampliado de `country`/`network`/`subdivision`/`broadcast_area` para Japón, conservación completa de todos los streams HTTPS por canal con alternancia manual (`Señal X/Y`) y fallback automático, botón rápido `🇯🇵 Japón (N)` en `ChannelGuide.tsx` y pestaña `Lista .m3u URL` 100% cliente con filtro HTTPS/NSFW.
+- **2026-12-02 — Optimización de despliegue en Vercel (v1.1.1):** Configuración explícita de `framework: vite`, `installCommand`, `buildCommand`, `outputDirectory`, HSTS (`Strict-Transport-Security`), caché inmutable para `/assets/*` y tipo MIME/caché para `manifest.webmanifest` en `vercel.json`.

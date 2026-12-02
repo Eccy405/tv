@@ -95,6 +95,7 @@ interface CompactChannel {
   c: string; // country
   g: string[]; // categories
   s: Array<[string, string?]>; // [url, quality?]
+  j?: 1; // isJapan
 }
 
 interface StoredCatalogCache {
@@ -128,13 +129,17 @@ function qualityScore(quality?: string | null): number {
 }
 
 function toCompact(channel: TVChannel): CompactChannel {
-  return {
+  const compact: CompactChannel = {
     i: channel.id,
     n: channel.name,
     c: channel.country,
     g: channel.categories,
     s: channel.streams.map((st) => (st.quality ? [st.url, st.quality] : [st.url])),
   };
+  if (channel.isJapan) {
+    compact.j = 1;
+  }
+  return compact;
 }
 
 function fromCompact(c: CompactChannel): TVChannel {
@@ -144,6 +149,7 @@ function fromCompact(c: CompactChannel): TVChannel {
     country: c.c,
     categories: c.g,
     streams: c.s.map(([url, quality]) => ({ url, quality: quality ?? null })),
+    ...(c.j ? { isJapan: true } : {}),
   };
 }
 
@@ -262,7 +268,30 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
     streamsByChannel.set(stream.channel, list);
   }
 
-  // 2. Cruzar con channels.json excluyendo NSFW y canales sin stream HTTPS
+  // 2. Identificar redes japonesas y cruzar con channels.json excluyendo NSFW y canales sin stream HTTPS
+  const jpNetworks = new Set<string>();
+  for (const ch of rawChannels) {
+    if (ch.country?.toUpperCase() === 'JP' && ch.network && ch.network.trim()) {
+      jpNetworks.add(ch.network.trim().toLowerCase());
+    }
+  }
+
+  const isJapanChannel = (ch: RawIptvChannel): boolean => {
+    if (ch.country?.toUpperCase() === 'JP') return true;
+    if (ch.subdivision?.toUpperCase().startsWith('JP')) return true;
+    if (ch.network && jpNetworks.has(ch.network.trim().toLowerCase())) return true;
+    if (
+      Array.isArray(ch.broadcast_area) &&
+      ch.broadcast_area.some((area) => {
+        const u = area.trim().toUpperCase();
+        return u === 'JP' || u === 'C/JP' || u.startsWith('S/JP-') || u.endsWith('/JP');
+      })
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   const countryCounts = new Map<string, number>();
   const mergedChannels: TVChannel[] = [];
 
@@ -281,7 +310,8 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
       return qualityScore(b.quality) - qualityScore(a.quality);
     });
 
-    const countryCode = (ch.country || 'INT').toUpperCase();
+    const japanFlag = isJapanChannel(ch);
+    const countryCode = (ch.country || (japanFlag ? 'JP' : 'INT')).toUpperCase();
     countryCounts.set(countryCode, (countryCounts.get(countryCode) ?? 0) + 1);
 
     mergedChannels.push({
@@ -291,8 +321,9 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
       categories: Array.isArray(ch.categories)
         ? ch.categories.map((cat) => cat.toLowerCase())
         : [],
-      // Limitar a 3 streams alternativos por canal para mantener ligero el caché
-      streams: channelStreams.slice(0, 3),
+      // Conservar todos los streams HTTPS disponibles para fallback automático y selección
+      streams: channelStreams,
+      ...(japanFlag ? { isJapan: true } : {}),
     });
   }
 
@@ -314,6 +345,8 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
     .sort((a, b) => {
       if (a.code === 'CO') return -1;
       if (b.code === 'CO') return 1;
+      if (a.code === 'JP') return -1;
+      if (b.code === 'JP') return 1;
       return a.name.localeCompare(b.name, 'es');
     });
 
@@ -334,17 +367,21 @@ export async function fetchIptvCatalog(forceRefresh = false): Promise<CatalogDat
   return result;
 }
 
+const NSFW_PATTERN = /\b(nsfw|xxx|adult|porn|hentai|18\+)\b/i;
+
 /**
  * Parsea un archivo M3U / M3U8 100% en cliente.
- * Descarta cualquier stream que no empiece por https://.
+ * Descarta cualquier stream que no empiece por https:// y entradas NSFW.
  */
 export function parseM3UContent(content: string): M3UParseResult {
   const lines = content.split(/\r?\n/);
   const channels: TVChannel[] = [];
   let skippedNonHttps = 0;
+  let skippedNsfw = 0;
 
   let pendingName: string | null = null;
   let pendingGroup: string | null = null;
+  let pendingNsfw = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
@@ -363,10 +400,23 @@ export function parseM3UContent(content: string): M3UParseResult {
         const tvgNameMatch = line.match(/tvg-name="([^"]+)"/i);
         pendingName = tvgNameMatch ? tvgNameMatch[1].trim() : null;
       }
+
+      pendingNsfw =
+        /tvg-nsfw="true"/i.test(line) ||
+        (pendingGroup ? NSFW_PATTERN.test(pendingGroup) : false) ||
+        (pendingName ? NSFW_PATTERN.test(pendingName) : false);
       continue;
     }
 
     if (line.startsWith('#')) {
+      continue;
+    }
+
+    if (pendingNsfw) {
+      skippedNsfw += 1;
+      pendingName = null;
+      pendingGroup = null;
+      pendingNsfw = false;
       continue;
     }
 
@@ -377,6 +427,7 @@ export function parseM3UContent(content: string): M3UParseResult {
       }
       pendingName = null;
       pendingGroup = null;
+      pendingNsfw = false;
       continue;
     }
 
@@ -404,9 +455,33 @@ export function parseM3UContent(content: string): M3UParseResult {
 
     pendingName = null;
     pendingGroup = null;
+    pendingNsfw = false;
   }
 
-  return { channels, skippedNonHttps };
+  return { channels, skippedNonHttps, skippedNsfw };
+}
+
+/**
+ * Descarga y parsea una lista .m3u pública directamente en el navegador.
+ * Rechaza cualquier URL que no sea HTTPS.
+ */
+export async function fetchAndParseM3UUrl(m3uUrl: string): Promise<M3UParseResult> {
+  const cleanUrl = m3uUrl.trim();
+  if (!isValidHttpsUrl(cleanUrl)) {
+    throw new Error('Por seguridad, solo se permiten URLs HTTPS válidas (https://...).');
+  }
+
+  const response = await fetch(cleanUrl, { cache: 'no-cache' });
+  if (!response.ok) {
+    throw new Error(`No se pudo descargar la lista M3U (HTTP ${response.status}).`);
+  }
+
+  const text = await response.text();
+  if (!text.trim()) {
+    throw new Error('La lista descargada está vacía.');
+  }
+
+  return parseM3UContent(text);
 }
 
 // --- Helpers de persistencia local ---
